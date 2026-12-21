@@ -2,7 +2,8 @@ name: bot-promocoes
 
 on:
   schedule:
-    - cron: "*/15 * * * *"   # a cada 15 minutos (o GitHub pode atrasar um pouco)
+    # a cada 15 min, fora dos minutos "redondos" (o GitHub descarta mais execuções em :00/:15/:30/:45)
+    - cron: "7,22,37,52 * * * *"
   workflow_dispatch:          # permite rodar na mão pela aba Actions
 
 # nunca roda duas vezes ao mesmo tempo
