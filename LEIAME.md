@@ -1,0 +1,68 @@
+# Bot de promoções (Telegram) — passo a passo no Windows
+
+## 0. Segurança do token
+O token é a senha do bot. Se ele apareceu em algum chat, no @BotFather mande `/revoke`,
+escolha o bot e use o token NOVO. Nunca envie o arquivo `.env` para o GitHub.
+
+## 1. Conferir o Python (PowerShell)
+```powershell
+python --version
+```
+Se aparecer "Python 3.x", está ok. Se der erro, me avise antes de instalar qualquer coisa.
+
+## 2. Configurar no seu PC
+1. Extraia a pasta `bot-promocoes` (por exemplo em `C:\bot-promocoes`).
+2. Abra o PowerShell dentro dela:
+```powershell
+cd C:\bot-promocoes
+copy .env.example .env
+notepad .env
+```
+3. Em `.env`, cole só o `BOT_TOKEN` (o NOVO) e salve. Deixe DONO_ID e GRUPO_ID vazios por enquanto.
+
+## 3. Descobrir seus IDs
+1. No Telegram, mande "oi" para o seu bot **no privado** e escreva qualquer coisa **no grupo**.
+2. Rode:
+```powershell
+python bot.py --descobrir
+```
+3. Vai listar linhas como `chat_id=-100123...  tipo=supergroup` (esse é o **GRUPO_ID**)
+   e `chat_id=987...  tipo=private` (esse número é o seu **DONO_ID**).
+4. Coloque os dois no `.env` (GRUPO_ID costuma ser negativo, mantenha o sinal de menos).
+
+## 4. Testar no PC
+```powershell
+python -m unittest        # testes automáticos (usam um Telegram falso)
+```
+Teste de verdade: no privado do bot, mande
+```
+https://s.shopee.com.br/SEULINK | Fone Bluetooth XYZ | R$ 59,90 | PROMO10
+```
+e rode `python bot.py`. O bot responde "✅ 1 oferta na fila" e posta no grupo.
+(Se estiver entre 23h e 8h ele não posta; mude HORA_INICIO/HORA_FIM no `.env` para testar.)
+
+## 5. Deixar rodando 24/7 de graça (GitHub Actions)
+1. Crie uma conta em github.com e um repositório **público** chamado `bot-promocoes`.
+   (Público é o que deixa o Actions grátis e ilimitado. Por isso o token NUNCA vai no código.)
+2. Envie para o repositório **somente** estes itens (Add file → Upload files):
+   `bot.py`, `test_bot.py`, `.gitignore`, `.env.example` e a pasta `.github`.
+   **Não envie o `.env`.**
+   Dica: se o upload da pasta `.github` falhar, use Add file → Create new file, digite
+   `.github/workflows/bot.yml` no nome e cole o conteúdo do arquivo.
+3. No repositório: Settings → Secrets and variables → Actions → New repository secret.
+   Crie 3 secrets: `BOT_TOKEN`, `DONO_ID`, `GRUPO_ID` (mesmos valores do `.env`).
+4. Aba **Actions** → "bot-promocoes" → **Run workflow** para rodar a primeira vez.
+5. Depois disso ele roda sozinho a cada ~15 min. A fila fica salva na branch `data`.
+
+## Como usar no dia a dia
+Mande ofertas ao bot no privado (do celular), uma por linha:
+`link | título | preço | cupom` (preço e cupom opcionais).
+Comandos: `/fila` e `/ajuda`.
+O bot posta 2 ofertas por rodada, entre 8h e 23h (horário de Brasília).
+
+## Limitações para saber
+- O GitHub pode atrasar a rodada de 15 min em alguns minutos, então as respostas do bot não são instantâneas.
+- Se o repositório ficar muito tempo parado, o GitHub pode pausar o agendamento.
+  Se isso acontecer, é só reativar na aba Actions.
+- A parte da nuvem (GitHub Actions) eu não consegui testar daqui. Se a primeira execução der erro,
+  me mande o texto do erro da aba Actions (sem tokens) que eu corrijo.

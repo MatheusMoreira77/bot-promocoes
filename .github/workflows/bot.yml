@@ -1,0 +1,59 @@
+name: bot-promocoes
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"   # a cada 15 minutos (o GitHub pode atrasar um pouco)
+  workflow_dispatch:          # permite rodar na mão pela aba Actions
+
+# nunca roda duas vezes ao mesmo tempo
+concurrency:
+  group: bot-promocoes
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  rodar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # Recupera o banco (fila) guardado na branch "data"
+      - name: Baixar estado
+        run: |
+          git fetch origin data:data 2>/dev/null || true
+          if git rev-parse --verify data >/dev/null 2>&1; then
+            git show data:estado.db > estado.db 2>/dev/null || rm -f estado.db
+          fi
+
+      - name: Rodar bot
+        env:
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          DONO_ID: ${{ secrets.DONO_ID }}
+          GRUPO_ID: ${{ secrets.GRUPO_ID }}
+        run: python bot.py
+
+      # Guarda o banco de volta na branch "data" (só se mudou)
+      - name: Salvar estado
+        if: always()
+        run: |
+          if [ -f estado.db ]; then
+            cp estado.db "$RUNNER_TEMP/estado.db"
+            git config user.name "bot"
+            git config user.email "bot@users.noreply.github.com"
+            if git rev-parse --verify data >/dev/null 2>&1; then
+              git checkout -f data
+            else
+              git checkout --orphan data
+              git rm -rf . >/dev/null 2>&1 || true
+            fi
+            cp "$RUNNER_TEMP/estado.db" estado.db
+            git add estado.db
+            git diff --cached --quiet || { git commit -m "estado"; git push origin data; }
+          fi
