@@ -9,9 +9,11 @@ Só usa a biblioteca padrão do Python (nada para instalar).
 import html
 import json
 import os
+import re
 import sqlite3
 import sys
 import time
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -29,13 +31,24 @@ HOSTS_OK = (
 
 AJUDA = (
     "Como usar:\n"
-    "Mande uma oferta por linha neste formato:\n"
-    "link | título | preço | cupom\n"
-    "(preço e cupom são opcionais)\n\n"
-    "Exemplo:\n"
-    "https://s.shopee.com.br/xxxx | SSD 1TB NVMe | R$ 289,90 | PROMO10\n\n"
-    "Comandos: /fila (ver quantas faltam postar), /ajuda"
+    "1) Oferta avulsa (uma por linha; pode mandar com foto):\n"
+    "link | título | preço | cupom\n\n"
+    "2) Catálogo (uma vez por produto; pode mandar com foto):\n"
+    "/add link | título | marca | preço | preço de (opcional)\n"
+    "Ex: /add https://meli.la/xxx | Kérastase Elixir 100ml | Kerastase | 269,90 | 289,90\n\n"
+    "3) Cupons do dia: encaminhe a mensagem de cupons (🎟️ CODIGO 👉 R$20 OFF).\n"
+    "O bot aplica nos produtos da mesma marca e põe na fila.\n\n"
+    "Comandos: /fila, /catalogo, /ajuda"
 )
+
+# Títulos chamativos (escolhidos pelo título, para variar entre posts)
+ABERTURAS = ("🔥 BAIXOU!", "🚨 OFERTA!", "⚡ CORRE!", "💥 PREÇÃO!")
+DIAS_SEM_REPETIR = 3  # o mesmo produto não volta ao canal antes disso
+
+# "🎟️ CODIGO 👉 R$20 OFF" ou "15% OFF", com "Compra mín.: R$229" opcional logo depois
+CUPOM_RE = re.compile(
+    r"([A-Z0-9]{3,})\s*👉\s*(?:R\$\s*([\d.,]+)|(\d+)\s*%)\s*OFF"
+    r"(?:\s*Compra\s+m[ií]n\.?:?\s*R\$\s*([\d.,]+))?", re.I)
 
 
 def carregar_env(caminho=".env"):
@@ -86,8 +99,101 @@ def abrir_db(caminho=DB):
         "preco TEXT, cupom TEXT, criado TEXT, postado TEXT)"
     )
     db.execute("CREATE TABLE IF NOT EXISTS meta(chave TEXT PRIMARY KEY, valor TEXT)")
+    db.execute(
+        "CREATE TABLE IF NOT EXISTS catalogo(link TEXT PRIMARY KEY, titulo TEXT, marca TEXT,"
+        "preco REAL, preco_de REAL, foto TEXT)")
+    for col in ("foto", "expira"):  # colunas novas na fila que já existe no GitHub
+        try:
+            db.execute(f"ALTER TABLE ofertas ADD COLUMN {col} TEXT")
+        except sqlite3.OperationalError:
+            pass  # já existe
     db.commit()
     return db
+
+
+def valor(txt):
+    """'R$ 1.299,90' / '269,90' / '99.90' -> float (ou None)."""
+    s = re.sub(r"[^\d.,]", "", txt or "")
+    if "," in s:
+        s = s.replace(".", "").replace(",", ".")
+    elif not re.search(r"\.\d{2}$", s):
+        s = s.replace(".", "")
+    try:
+        return float(s)
+    except ValueError:
+        return None
+
+
+def reais(v):
+    return "R$ " + f"{v:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+
+
+def _norm(s):
+    """'Kérastase' -> 'KERASTASE' (para ligar marca ao código do cupom)."""
+    s = unicodedata.normalize("NFKD", s or "")
+    return "".join(c for c in s if c.isalnum() and c.isascii()).upper()
+
+
+def adicionar_catalogo(db, resto, foto):
+    """/add link | título | marca | preço | preço de"""
+    partes = [p.strip() for p in resto.split("|")]
+    if len(partes) < 4:
+        return "Formato: /add link | título | marca | preço | preço de (opcional)"
+    dados, erro = interpretar(f"{partes[0]} | {partes[1]}")
+    if erro:
+        return f"❌ {erro}"
+    preco = valor(partes[3])
+    de = valor(partes[4]) if len(partes) > 4 else None
+    if not preco or not _norm(partes[2]):
+        return "❌ faltou a marca ou o preço"
+    db.execute(
+        "INSERT INTO catalogo(link,titulo,marca,preco,preco_de,foto) VALUES(?,?,?,?,?,?) "
+        "ON CONFLICT(link) DO UPDATE SET titulo=excluded.titulo, marca=excluded.marca,"
+        " preco=excluded.preco, preco_de=excluded.preco_de,"
+        " foto=COALESCE(excluded.foto, catalogo.foto)",  # mandar de novo sem foto mantém a antiga
+        (dados[0], dados[1], partes[2], preco, de, foto))
+    db.commit()
+    return f"✅ No catálogo: {dados[1]} ({reais(preco)})" + (" com foto" if foto else "")
+
+
+def aplicar_cupons(db, texto, agora=None):
+    """Lê os cupons da mensagem e enfileira o melhor preço de cada produto da mesma marca."""
+    agora = agora or datetime.now(FUSO)
+    cupons = [(c.upper(), valor(rs), int(pct) if pct else None, valor(mn) or 0)
+              for c, rs, pct, mn in CUPOM_RE.findall(texto)]
+    produtos = db.execute("SELECT link,titulo,marca,preco,preco_de,foto FROM catalogo").fetchall()
+    melhor = {}  # link -> (preço final, código, produto)
+    for codigo, rs, pct, minimo in cupons:
+        for p in produtos:
+            marca = _norm(p[2])
+            if marca and marca in _norm(codigo) and p[3] >= minimo:
+                final = max(p[3] - (rs if rs else p[3] * pct / 100), 0)
+                if p[0] not in melhor or final < melhor[p[0]][0]:
+                    melhor[p[0]] = (final, codigo, p)
+    limite = (agora - timedelta(days=DIAS_SEM_REPETIR)).isoformat(timespec="seconds")
+    usados, recentes = {}, 0
+    for final, codigo, (link, titulo, _, preco, de, foto) in melhor.values():
+        base = de if de and de > preco else preco
+        texto_preco = f"de {reais(base)} por {reais(final)} com cupom (-{round((1 - final / base) * 100)}%)"
+        cur = db.execute(
+            "INSERT INTO ofertas(link,titulo,preco,cupom,criado,foto,expira) VALUES(?,?,?,?,?,?,?) "
+            "ON CONFLICT(link) DO UPDATE SET titulo=excluded.titulo, preco=excluded.preco,"
+            " cupom=excluded.cupom, criado=excluded.criado, foto=excluded.foto,"
+            " expira=excluded.expira, postado=NULL "
+            "WHERE ofertas.postado IS NULL OR ofertas.postado < ?",
+            (link, titulo, texto_preco, codigo, agora.isoformat(timespec="seconds"), foto,
+             agora.date().isoformat(), limite))
+        if cur.rowcount:
+            usados[codigo] = usados.get(codigo, 0) + 1
+        else:
+            recentes += 1
+    db.commit()
+    linhas = [f"✅ {c} → {usados[c]} produto(s) na fila" if c in usados
+              else f"⚠️ {c} → nenhum produto (marca fora do catálogo, preço abaixo do mínimo ou outro cupom foi melhor)"
+              for c, *_ in cupons]
+    if recentes:
+        linhas.append(f"⏸️ {recentes} produto(s) já postados nos últimos {DIAS_SEM_REPETIR} dias")
+    return "\n".join(linhas)
 
 
 def interpretar(linha):
@@ -108,7 +214,8 @@ def interpretar(linha):
 
 def formatar(titulo, preco, cupom, link):
     """Texto final da oferta (HTML do Telegram)."""
-    linhas = ["🔥 <b>" + html.escape(titulo) + "</b>", ""]
+    abertura = ABERTURAS[sum(map(ord, titulo)) % len(ABERTURAS)]
+    linhas = [abertura + " <b>" + html.escape(titulo) + "</b>", ""]
     if preco:
         linhas.append("💰 " + html.escape(preco))
     if cupom:
@@ -135,14 +242,24 @@ def processar_mensagens(tg, db, dono_id):
         # só aceita mensagens PRIVADAS do dono (ninguém mais enfileira nada)
         if m.get("chat", {}).get("type") != "private" or m.get("from", {}).get("id") != dono_id:
             continue
-        texto = (m.get("text") or "").strip()
+        texto = (m.get("text") or m.get("caption") or "").strip()  # foto vem com "caption"
+        foto = m["photo"][-1]["file_id"] if m.get("photo") else None  # maior tamanho
         if not texto:
             continue
         if texto.startswith(("/start", "/ajuda")):
             resposta = AJUDA
         elif texto.startswith("/fila"):
-            n = db.execute("SELECT COUNT(*) FROM ofertas WHERE postado IS NULL").fetchone()[0]
+            n = db.execute("SELECT COUNT(*) FROM ofertas WHERE postado IS NULL AND"
+                           " (expira IS NULL OR expira >= ?)",
+                           (datetime.now(FUSO).date().isoformat(),)).fetchone()[0]
             resposta = f"Na fila: {n} oferta(s)."
+        elif texto.startswith("/catalogo"):
+            itens = db.execute("SELECT marca,titulo,preco FROM catalogo ORDER BY marca").fetchall()
+            resposta = "\n".join(f"• {m_} | {t[:40]} | {reais(p)}" for m_, t, p in itens) or "Catálogo vazio."
+        elif texto.startswith("/add"):
+            resposta = adicionar_catalogo(db, texto[4:], foto)
+        elif CUPOM_RE.search(texto):
+            resposta = aplicar_cupons(db, texto)
         else:
             ok, avisos = 0, []
             for linha in texto.splitlines():
@@ -154,10 +271,11 @@ def processar_mensagens(tg, db, dono_id):
                     continue
                 agora = datetime.now(FUSO).isoformat(timespec="seconds")
                 cur = db.execute(
-                    "INSERT OR IGNORE INTO ofertas(link,titulo,preco,cupom,criado) VALUES(?,?,?,?,?)",
-                    (*dados, agora))
+                    "INSERT OR IGNORE INTO ofertas(link,titulo,preco,cupom,criado,foto) VALUES(?,?,?,?,?,?)",
+                    (*dados, agora, foto))
                 if cur.rowcount:
                     ok += 1
+                    foto = None  # a foto vale só para a primeira oferta da mensagem
                 else:
                     avisos.append(f"⚠️ {dados[1][:40]}… já estava na fila/postada")
             db.commit()
@@ -174,14 +292,19 @@ def postar(tg, db, grupo_id, max_posts, hora_ini, hora_fim, agora=None, pausa=3)
     if not (hora_ini <= agora.hour < hora_fim):
         print(f"Fora do horário de postagem ({agora.hour}h).")
         return 0
+    # cupom do dia: oferta com "expira" de ontem não é mais postada
     pendentes = db.execute(
-        "SELECT id,titulo,preco,cupom,link FROM ofertas WHERE postado IS NULL ORDER BY id LIMIT ?",
-        (max_posts,)).fetchall()
-    for i, (oid, titulo, preco, cupom, link) in enumerate(pendentes):
+        "SELECT id,titulo,preco,cupom,link,foto FROM ofertas WHERE postado IS NULL"
+        " AND (expira IS NULL OR expira >= ?) ORDER BY id LIMIT ?",
+        (agora.date().isoformat(), max_posts)).fetchall()
+    for i, (oid, titulo, preco, cupom, link, foto) in enumerate(pendentes):
         if i:
             time.sleep(pausa)  # respeita o limite do Telegram
-        tg.chamar("sendMessage", chat_id=grupo_id, parse_mode="HTML",
-                  text=formatar(titulo, preco, cupom, link))
+        texto = formatar(titulo, preco, cupom, link)
+        if foto:
+            tg.chamar("sendPhoto", chat_id=grupo_id, photo=foto, caption=texto, parse_mode="HTML")
+        else:
+            tg.chamar("sendMessage", chat_id=grupo_id, parse_mode="HTML", text=texto)
         db.execute("UPDATE ofertas SET postado=? WHERE id=?",
                    (agora.isoformat(timespec="seconds"), oid))
         db.commit()

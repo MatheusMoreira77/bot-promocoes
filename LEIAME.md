@@ -57,7 +57,16 @@ e rode `python bot.py`. O bot responde "✅ 1 oferta na fila" e posta no grupo.
 ## Como usar no dia a dia
 Mande ofertas ao bot no privado (do celular), uma por linha:
 `link | título | preço | cupom` (preço e cupom opcionais).
-Comandos: `/fila` e `/ajuda`.
+Pode mandar com foto (a oferta vai na legenda).
+
+**Catálogo + cupons do dia (Mercado Livre):**
+- Uma vez por produto (pode ser com foto): `/add link | título | marca | preço | preço de`
+- Todo dia: encaminhe ao bot a mensagem de cupons (`🎟️ CODIGO 👉 R$20 OFF` / `Compra mín.: R$229`).
+  O bot liga cada cupom aos produtos cuja marca aparece no código, calcula o preço e põe na fila.
+  Cupom vale só no dia; o mesmo produto não volta antes de 3 dias.
+- Preço mudou? Mande o `/add` do produto de novo com o preço novo.
+
+Comandos: `/fila`, `/catalogo` e `/ajuda`.
 O bot posta 2 ofertas por rodada, entre 8h e 23h (horário de Brasília).
 
 ## Limitações para saber

@@ -19,6 +19,9 @@ class FalsoTelegram:
         if metodo == "sendMessage":
             self.enviadas.append((p["chat_id"], p["text"]))
             return {}
+        if metodo == "sendPhoto":
+            self.enviadas.append((p["chat_id"], "[foto " + p["photo"] + "] " + p["caption"]))
+            return {}
         raise AssertionError(metodo)
 
 
@@ -82,6 +85,58 @@ class Testes(unittest.TestCase):
         self.assertEqual(len(tg.enviadas), 5)
         self.assertIn("Item 0", tg.enviadas[0][1])
         self.assertTrue(all(c == -100 for c, _ in tg.enviadas))
+
+
+    def test_valor(self):
+        self.assertEqual(bot.valor("R$ 1.299,90"), 1299.9)
+        self.assertEqual(bot.valor("269,90"), 269.9)
+        self.assertEqual(bot.valor("R$229"), 229)
+        self.assertEqual(bot.valor("99.90"), 99.9)
+        self.assertIsNone(bot.valor("abc"))
+        self.assertEqual(bot.reais(1299.9), "R$ 1.299,90")
+
+    def test_catalogo_e_cupons_do_dia(self):
+        cupons = ("🎟️ KERASTASE20 👉 R$20 OFF\nCompra mín.: R$229\n🔗 https://bit.ly/4lT0pET\n\n"
+                  "🎟️ REDKENMELI 👉 R$15 OFF\nCompra mín.: R$119\n🔗 https://bit.ly/4jLtTU4\n\n"
+                  "🎟️ MATRIXMELI 👉 R$20 OFF\nCompra mín.: R$99\n🔗 https://bit.ly/4jOZiU9")
+        foto = {"update_id": 2, "message": {
+            "caption": "/add https://meli.la/k1 | Kérastase Elixir 100ml | Kérastase | 269,90 | 289,90",
+            "photo": [{"file_id": "pequena"}, {"file_id": "grande"}],
+            "from": {"id": 111}, "chat": {"type": "private", "id": 111}}}
+        tg = FalsoTelegram([
+            msg(1, "/add https://meli.la/r1 | Redken Shampoo | Redken | 100,00"),  # abaixo do mínimo
+            foto,
+            msg(3, cupons),
+        ])
+        bot.processar_mensagens(tg, self.db, 111)
+        resumo = tg.enviadas[-1][1]
+        self.assertIn("✅ KERASTASE20 → 1", resumo)
+        self.assertIn("⚠️ REDKENMELI", resumo)
+        self.assertIn("⚠️ MATRIXMELI", resumo)
+        oferta = self.db.execute("SELECT link,preco,cupom,foto FROM ofertas").fetchall()
+        self.assertEqual(oferta, [("https://meli.la/k1",
+                                   "de R$ 289,90 por R$ 249,90 com cupom (-14%)", "KERASTASE20", "grande")])
+        # posta com foto e com o link do dono (nunca o bit.ly da mensagem)
+        tg.enviadas.clear()
+        dia = datetime.now(bot.FUSO).replace(hour=12)
+        self.assertEqual(bot.postar(tg, self.db, -100, 2, 8, 23, dia, pausa=0), 1)
+        self.assertIn("[foto grande]", tg.enviadas[0][1])
+        self.assertIn("meli.la/k1", tg.enviadas[0][1])
+        self.assertNotIn("bit.ly", tg.enviadas[0][1])
+        # mesmo cupom no dia seguinte: não repete (postado há menos de 3 dias)
+        self.assertIn("⏸️ 1", bot.aplicar_cupons(self.db, cupons, dia + bot.timedelta(days=1)))
+        # depois de 3 dias volta para a fila
+        self.assertIn("✅ KERASTASE20", bot.aplicar_cupons(self.db, cupons, dia + bot.timedelta(days=4)))
+
+    def test_cupom_de_ontem_nao_posta(self):
+        self.db.execute("INSERT INTO catalogo VALUES('https://meli.la/m','Matrix Óleo','Matrix',150,NULL,NULL)")
+        ontem = datetime(2026, 12, 20, 12, 0, tzinfo=bot.FUSO)
+        bot.aplicar_cupons(self.db, "MATRIXMELI 👉 10% OFF", ontem)
+        tg = FalsoTelegram()
+        hoje = datetime(2026, 12, 21, 12, 0, tzinfo=bot.FUSO)
+        self.assertEqual(bot.postar(tg, self.db, -100, 2, 8, 23, hoje, pausa=0), 0)
+        self.assertEqual(bot.postar(tg, self.db, -100, 2, 8, 23, ontem, pausa=0), 1)
+        self.assertIn("R$ 135,00", tg.enviadas[0][1])
 
 
 if __name__ == "__main__":
