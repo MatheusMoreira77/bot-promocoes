@@ -75,17 +75,45 @@ class Testes(unittest.TestCase):
         tg.enviadas.clear()
         # de madrugada: não posta
         madrugada = datetime(2026, 12, 21, 3, 0, tzinfo=bot.FUSO)
-        self.assertEqual(bot.postar(tg, self.db, -100, 2, 8, 23, madrugada, pausa=0), 0)
+        self.assertEqual(bot.postar(tg, self.db, -100, 2, range(8, 23), madrugada, pausa=0), 0)
         # de dia: posta 2 por rodada, em ordem
         dia = datetime(2026, 12, 21, 12, 0, tzinfo=bot.FUSO)
-        self.assertEqual(bot.postar(tg, self.db, -100, 2, 8, 23, dia, pausa=0), 2)
-        self.assertEqual(bot.postar(tg, self.db, -100, 2, 8, 23, dia, pausa=0), 2)
-        self.assertEqual(bot.postar(tg, self.db, -100, 2, 8, 23, dia, pausa=0), 1)
-        self.assertEqual(bot.postar(tg, self.db, -100, 2, 8, 23, dia, pausa=0), 0)
+        self.assertEqual(bot.postar(tg, self.db, -100, 2, range(8, 23), dia, pausa=0), 2)
+        self.assertEqual(bot.postar(tg, self.db, -100, 2, range(8, 23), dia, pausa=0), 2)
+        self.assertEqual(bot.postar(tg, self.db, -100, 2, range(8, 23), dia, pausa=0), 1)
+        self.assertEqual(bot.postar(tg, self.db, -100, 2, range(8, 23), dia, pausa=0), 0)
         self.assertEqual(len(tg.enviadas), 5)
         self.assertIn("Item 0", tg.enviadas[0][1])
         self.assertTrue(all(c == -100 for c, _ in tg.enviadas))
 
+
+    def test_post_novo_visual(self):
+        # o caso do Monitor TUF: mandou "link | título | marca | preço" sem o /add
+        d, _ = bot.interpretar("https://meli.la/1nf47Je | Monitor TUF 24' | Asus | 1057,67")
+        t = bot.formatar(*d[1:], d[0])
+        self.assertIn("💵 <b>R$ 1.057,67</b>", t)
+        self.assertNotIn("Cupom", t)
+        t = bot.formatar("Elixir", "de R$ 289,90 por R$ 249,90 com cupom (-14%)", "K20", "https://meli.la/k")
+        self.assertIn("<s>R$ 289,90</s> por <b>R$ 249,90</b> (-14%)", t)
+        self.assertIn("<code>K20</code>", t)
+
+    def test_intervalo_entre_posts(self):
+        tg = FalsoTelegram([msg(1, "\n".join(f"https://shope.ee/{i} | Item {i}" for i in range(3)))])
+        bot.processar_mensagens(tg, self.db, 111)
+        t0 = datetime(2026, 12, 21, 12, 7, tzinfo=bot.FUSO)
+        rodada = lambda m: bot.postar(tg, self.db, -100, 1, range(8, 23), t0 + bot.timedelta(minutes=m),
+                                      pausa=0, intervalo=25)
+        self.assertEqual([rodada(0), rodada(15), rodada(30), rodada(45), rodada(60)], [1, 0, 1, 0, 1])
+
+    def test_so_nos_horarios_escolhidos(self):
+        tg = FalsoTelegram([msg(1, "\n".join(f"https://shope.ee/{i} | Item {i}" for i in range(9)))])
+        bot.processar_mensagens(tg, self.db, 111)
+        horas = {9, 12, 15, 17}
+        postados = sum(bot.postar(tg, self.db, -100, 1, horas, datetime(2026, 12, 21, h, m, tzinfo=bot.FUSO),
+                                  pausa=0, intervalo=10)
+                       for h in range(8, 19) for m in (7, 22, 37, 52))
+        self.assertEqual(postados, 9)  # 4 às 9h, 4 às 12h, 1 às 15h (acabou a fila)
+        self.assertTrue(all(c == -100 for c, _ in tg.enviadas[1:]))
 
     def test_valor(self):
         self.assertEqual(bot.valor("R$ 1.299,90"), 1299.9)
@@ -119,7 +147,7 @@ class Testes(unittest.TestCase):
         # posta com foto e com o link do dono (nunca o bit.ly da mensagem)
         tg.enviadas.clear()
         dia = datetime.now(bot.FUSO).replace(hour=12)
-        self.assertEqual(bot.postar(tg, self.db, -100, 2, 8, 23, dia, pausa=0), 1)
+        self.assertEqual(bot.postar(tg, self.db, -100, 2, range(8, 23), dia, pausa=0), 1)
         self.assertIn("[foto grande]", tg.enviadas[0][1])
         self.assertIn("meli.la/k1", tg.enviadas[0][1])
         self.assertNotIn("bit.ly", tg.enviadas[0][1])
@@ -134,8 +162,8 @@ class Testes(unittest.TestCase):
         bot.aplicar_cupons(self.db, "MATRIXMELI 👉 10% OFF", ontem)
         tg = FalsoTelegram()
         hoje = datetime(2026, 12, 21, 12, 0, tzinfo=bot.FUSO)
-        self.assertEqual(bot.postar(tg, self.db, -100, 2, 8, 23, hoje, pausa=0), 0)
-        self.assertEqual(bot.postar(tg, self.db, -100, 2, 8, 23, ontem, pausa=0), 1)
+        self.assertEqual(bot.postar(tg, self.db, -100, 2, range(8, 23), hoje, pausa=0), 0)
+        self.assertEqual(bot.postar(tg, self.db, -100, 2, range(8, 23), ontem, pausa=0), 1)
         self.assertIn("R$ 135,00", tg.enviadas[0][1])
 
 

@@ -39,7 +39,7 @@ Teste de verdade: no privado do bot, mande
 https://s.shopee.com.br/SEULINK | Fone Bluetooth XYZ | R$ 59,90 | PROMO10
 ```
 e rode `python bot.py`. O bot responde "✅ 1 oferta na fila" e posta no grupo.
-(Se estiver entre 23h e 8h ele não posta; mude HORA_INICIO/HORA_FIM no `.env` para testar.)
+(Ele só posta nas horas de HORARIOS; para testar agora, coloque a hora atual em HORARIOS no `.env`.)
 
 ## 5. Deixar rodando 24/7 de graça (GitHub Actions)
 1. Crie uma conta em github.com e um repositório **público** chamado `bot-promocoes`.
@@ -67,7 +67,7 @@ Pode mandar com foto (a oferta vai na legenda).
 - Preço mudou? Mande o `/add` do produto de novo com o preço novo.
 
 Comandos: `/fila`, `/catalogo` e `/ajuda`.
-O bot posta 2 ofertas por rodada, entre 8h e 23h (horário de Brasília).
+O bot posta nos horários 9h, 12h, 15h e 17h (Brasília): cerca de 4 ofertas em cada (mude em HORARIOS).
 
 ## Limitações para saber
 - O GitHub pode atrasar a rodada de 15 min em alguns minutos, então as respostas do bot não são instantâneas.

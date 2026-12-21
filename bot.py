@@ -42,7 +42,10 @@ AJUDA = (
 )
 
 # Títulos chamativos (escolhidos pelo título, para variar entre posts)
-ABERTURAS = ("🔥 BAIXOU!", "🚨 OFERTA!", "⚡ CORRE!", "💥 PREÇÃO!")
+ABERTURAS = ("🔥", "🚨", "⚡", "💥")
+DINHEIRO_RE = re.compile(r"^(R\$)?\s*[\d.,]+$")
+# "de R$ 289,90 por R$ 249,90 com cupom (-14%)", gerado por aplicar_cupons
+DE_POR_RE = re.compile(r"de (R\$ [\d.,]+) por (R\$ [\d.,]+).*?(\(-\d+%\))")
 DIAS_SEM_REPETIR = 3  # o mesmo produto não volta ao canal antes disso
 
 # "🎟️ CODIGO 👉 R$20 OFF" ou "15% OFF", com "Compra mín.: R$229" opcional logo depois
@@ -204,6 +207,8 @@ def interpretar(linha):
     link, titulo = partes[0], partes[1]
     preco = partes[2] if len(partes) > 2 else ""
     cupom = partes[3] if len(partes) > 3 else ""
+    if not re.search(r"\d", preco) and DINHEIRO_RE.match(cupom):
+        preco, cupom = cupom, ""  # mandou "link | título | marca | preço" sem o /add
     host = urllib.parse.urlparse(link).hostname or ""
     if not link.startswith("https://") or not any(
         host == h or host.endswith("." + h) for h in HOSTS_OK
@@ -216,12 +221,16 @@ def formatar(titulo, preco, cupom, link):
     """Texto final da oferta (HTML do Telegram)."""
     abertura = ABERTURAS[sum(map(ord, titulo)) % len(ABERTURAS)]
     linhas = [abertura + " <b>" + html.escape(titulo) + "</b>", ""]
-    if preco:
-        linhas.append("💰 " + html.escape(preco))
+    de_por = DE_POR_RE.search(preco or "")
+    if de_por:
+        linhas.append(f"💵 <s>{de_por[1]}</s> por <b>{de_por[2]}</b> {de_por[3]}")
+    elif DINHEIRO_RE.match(preco or "") and valor(preco):
+        linhas.append("💵 <b>" + reais(valor(preco)) + "</b>")
+    elif preco:
+        linhas.append("💵 " + html.escape(preco))
     if cupom:
-        linhas.append("🎟️ Cupom: <code>" + html.escape(cupom) + "</code>")
-    linhas += ["", "🛒 " + html.escape(link), "",
-               "<i>Preço e estoque podem mudar. Link de afiliado.</i>"]
+        linhas.append("🎟 Cupom: <code>" + html.escape(cupom) + "</code>")  # toque copia
+    linhas += ["🛒 " + html.escape(link), "", "<i>#publi · link de afiliado</i>"]
     return "\n".join(linhas)
 
 
@@ -286,11 +295,15 @@ def processar_mensagens(tg, db, dono_id):
         db.commit()
 
 
-def postar(tg, db, grupo_id, max_posts, hora_ini, hora_fim, agora=None, pausa=3):
-    """Posta até max_posts ofertas da fila, só dentro do horário permitido."""
+def postar(tg, db, grupo_id, max_posts, horas, agora=None, pausa=3, intervalo=0):
+    """Posta até max_posts ofertas da fila, só nas horas escolhidas e com intervalo mínimo (minutos)."""
     agora = agora or datetime.now(FUSO)
-    if not (hora_ini <= agora.hour < hora_fim):
+    if agora.hour not in horas:
         print(f"Fora do horário de postagem ({agora.hour}h).")
+        return 0
+    ultimo = db.execute("SELECT MAX(postado) FROM ofertas").fetchone()[0]
+    if ultimo and agora - datetime.fromisoformat(ultimo) < timedelta(minutes=intervalo):
+        print("Ainda no intervalo entre posts.")
         return 0
     # cupom do dia: oferta com "expira" de ontem não é mais postada
     pendentes = db.execute(
@@ -341,12 +354,13 @@ def main():
         grupo = int(os.environ["GRUPO_ID"])
     except (KeyError, ValueError):
         sys.exit("Faltam DONO_ID e GRUPO_ID (rode: python bot.py --descobrir).")
-    max_posts = int(os.environ.get("MAX_POR_RODADA", 2))
-    hora_ini = int(os.environ.get("HORA_INICIO", 8))
-    hora_fim = int(os.environ.get("HORA_FIM", 23))
+    max_posts = int(os.environ.get("MAX_POR_RODADA", 1))
+    # rodada a cada 15 min: dentro de cada hora escolhida sai 1 post por rodada (~4 por horário)
+    intervalo = int(os.environ.get("INTERVALO_MIN", 10))
+    horas = {int(h) for h in os.environ.get("HORARIOS", "9,12,15,17").split(",")}
     db = abrir_db()
     processar_mensagens(tg, db, dono)
-    postar(tg, db, grupo, max_posts, hora_ini, hora_fim)
+    postar(tg, db, grupo, max_posts, horas, intervalo=intervalo)
 
 
 if __name__ == "__main__":
