@@ -32,16 +32,17 @@ HOSTS_OK = (
 # Canais públicos de onde o bot pega ofertas sozinho, trocando o link pelo nosso
 FONTES = ("Fraguas84Oficial", "PoisonPromos", "HardTecPromocoes")
 AMAZON_TAG = "m77tech-20"
-ML_AFILIADO = "matt_word=sama5819882&matt_tool=81351050"
-ML_ATIVO = False  # liga quando o painel do ML confirmar o clique do teste
+# ML e Shopee não dá pra trocar sozinho: viram sugestão no seu privado (você responde com o seu link)
+SUGERIR = ("meli.la", "mercadolivre", "shopee", "shope.ee")
+MAX_SUGESTOES = 5  # por horário
+# "ACABOU DE CAIR" e "encerra hoje" são chamadas de oferta, não aviso de fim
+ESGOTOU_RE = re.compile(r"esgot|\bacabou\b(?!\s+de\b)|encerrad|expirou|sem estoque", re.I)
 HORAS_FRESCA = 3  # post dos canais mais velho que isso não é pego
 PRECO_RE = re.compile(r"R\$\s*([\d.,]+)")
 # "Cupom: CODIGO" no fim da linha (ou "... ou OUTRO"); "cupom:\nRESGATE..." não conta
 CUPOM_POST_RE = re.compile(r"(?i:cupom):[ \t]*([A-Z0-9]{4,})[ \t]*(?:$|ou\b|\+)", re.M)
-SEM_TROCA = ("shopee", "shope.ee", "aliexpress", "magazinevoce", "wa.me")  # não abre esses
+SEM_TROCA = SUGERIR + ("aliexpress", "magazinevoce", "wa.me")  # não abre esses
 ASIN_RE = re.compile(r"/(?:dp|gp/product)/([A-Z0-9]{10})")
-ML_PRODUTO_RE = re.compile(
-    r'href="(https://(?:produto\.|www\.)?mercadolivre\.com\.br/[^"?#]*MLB-?\d+[^"?#]*)')
 
 AJUDA = (
     "Como usar:\n"
@@ -52,6 +53,7 @@ AJUDA = (
     "Ex: /add https://meli.la/xxx | Kérastase Elixir 100ml | Kerastase | 269,90 | 289,90\n\n"
     "3) Cupons do dia: encaminhe a mensagem de cupons (🎟️ CODIGO 👉 R$20 OFF).\n"
     "O bot aplica nos produtos da mesma marca e põe na fila.\n\n"
+    "4) Sugestões (ML/Shopee) que o bot te manda: toque em Responder e cole o SEU link.\n\n"
     "Comandos: /fila, /catalogo, /ajuda"
 )
 
@@ -116,10 +118,12 @@ def abrir_db(caminho=DB):
         "preco TEXT, cupom TEXT, criado TEXT, postado TEXT)"
     )
     db.execute("CREATE TABLE IF NOT EXISTS meta(chave TEXT PRIMARY KEY, valor TEXT)")
+    db.execute("CREATE TABLE IF NOT EXISTS sugestoes(origem TEXT PRIMARY KEY, titulo TEXT, preco TEXT,"
+               " cupom TEXT, link TEXT, foto TEXT, criado TEXT, msg_id INTEGER)")
     db.execute(
         "CREATE TABLE IF NOT EXISTS catalogo(link TEXT PRIMARY KEY, titulo TEXT, marca TEXT,"
         "preco REAL, preco_de REAL, foto TEXT)")
-    for col in ("foto", "expira", "fonte"):  # colunas novas na fila que já existe no GitHub
+    for col in ("foto", "expira", "fonte", "origem", "msg_id", "esgotado"):  # colunas novas na fila que já existe no GitHub
         try:
             db.execute(f"ALTER TABLE ofertas ADD COLUMN {col} TEXT")
         except sqlite3.OperationalError:
@@ -268,23 +272,16 @@ def trocar_link(link):
     if not host or host == "t.me" or any(x in host for x in SEM_TROCA):
         return None
     # link direto da Amazon nem precisa abrir
-    final, pagina = (link, "") if host.endswith("amazon.com.br") else baixar(link)
+    final = link if host.endswith("amazon.com.br") else baixar(link)[0]
     host = urllib.parse.urlparse(final).hostname or ""
     asin = ASIN_RE.search(final)
     if host.endswith("amazon.com.br") and asin:
         return f"https://www.amazon.com.br/dp/{asin[1]}?tag={AMAZON_TAG}"
-    if host.endswith("mercadolivre.com.br") and ML_ATIVO:
-        base = final.split("?")[0]
-        if "/social/" in base:  # meli.la cai na vitrine do afiliado; o 1º produto é o do post
-            m = ML_PRODUTO_RE.search(pagina)
-            base = m[1] if m else ""
-        if re.search(r"MLB-?\d+", base):
-            return f"{base}?{ML_AFILIADO}"
     return None
 
 
-def ler_canal(canal, agora):
-    """Posts recentes de um canal público (página t.me/s/canal): [(id, texto, links, foto)]."""
+def ler_canal(canal):
+    """Últimos ~20 posts de um canal público (página t.me/s/canal): [(id, quando, texto, links, foto)]."""
     _, pagina = baixar(f"https://t.me/s/{canal}")
     posts = []
     for bloco in pagina.split('data-post="')[1:]:
@@ -293,46 +290,130 @@ def ler_canal(canal, agora):
         corpo = re.search(r"js-message_text[^>]*>(.*?)</div>", bloco, re.S)
         if not (pid and quando and corpo):
             continue
-        if agora - datetime.fromisoformat(quando[1]) > timedelta(hours=HORAS_FRESCA):
-            continue
         links = [html.unescape(l) for l in re.findall(r'href="(https://[^"]+)"', corpo[1])]
         texto = html.unescape(re.sub(r"<[^>]+>", "", re.sub(r"<br\s*/?>", "\n", corpo[1])))
         foto = re.search(r"message_photo_wrap[^>]*background-image:url\('(https://[^']+)'\)", bloco)
-        posts.append((int(pid[1]), texto, links, foto[1] if foto else None))
+        posts.append((int(pid[1]), datetime.fromisoformat(quando[1]), texto, links,
+                      foto[1] if foto else None))
     return posts
 
 
-def buscar_fontes(db, agora=None):
-    """Pega as ofertas novas dos canais FONTES, troca o link pelo nosso e põe na fila."""
+def buscar_fontes(tg, db, grupo_id, agora=None):
+    """Lê os canais FONTES: Amazon vai pra fila com o nosso link, ML/Shopee vira sugestão,
+    e post marcado como esgotado (ou cupom que acabou) é marcado no nosso canal também."""
     agora = agora or datetime.now(FUSO)
     limite = (agora - timedelta(days=DIAS_SEM_REPETIR)).isoformat(timespec="seconds")
     novas = 0
     for canal in FONTES:
         ultimo = int(_meta(db, "ult_" + canal, 0))
-        posts = [p for p in ler_canal(canal, agora) if p[0] > ultimo]
-        for _, texto, links, foto in posts:
+        posts = ler_canal(canal)
+        for pid, quando, texto, links, foto in posts:
+            origem = f"{canal}/{pid}"
+            if ESGOTOU_RE.search(texto):  # vale também para post antigo que eles editaram
+                marcar_esgotado(tg, db, grupo_id, origem, texto)
+                continue
+            if pid <= ultimo or agora - quando > timedelta(hours=HORAS_FRESCA):
+                continue
             preco = PRECO_RE.search(texto)
-            link = next(filter(None, map(trocar_link, links)), None)  # 1º link que deu pra trocar
-            if not (preco and valor(preco[1]) and link):
-                continue  # Shopee, AliExpress, aviso sem produto...
-            titulo = re.sub(r"^\W+", "", next((l for l in texto.splitlines() if l.strip()), ""))
+            if not (preco and valor(preco[1])):
+                continue  # aviso, propaganda do grupo...
+            titulo = re.sub(r"^\W+", "", next((l for l in texto.splitlines() if l.strip()), ""))[:100]
+            if titulo.lower().startswith("cupom"):
+                continue  # aviso de cupom da loja, não é produto
             cupom = CUPOM_POST_RE.search(texto)
-            # mesmo produto em vários canais = mesmo link: entra uma vez só
-            cur = db.execute(
-                "INSERT INTO ofertas(link,titulo,preco,cupom,criado,foto,expira,fonte)"
-                " VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(link) DO UPDATE SET titulo=excluded.titulo,"
-                " preco=excluded.preco, cupom=excluded.cupom, criado=excluded.criado,"
-                " foto=excluded.foto, expira=excluded.expira, fonte=excluded.fonte, postado=NULL "
-                "WHERE ofertas.postado < ?",  # já na fila: fica como está; postado há +3 dias: volta
-                (link, titulo[:100], reais(valor(preco[1])), cupom[1] if cupom else "",
-                 agora.isoformat(timespec="seconds"), foto, agora.date().isoformat(), canal, limite))
-            novas += cur.rowcount
+            dados = (titulo, reais(valor(preco[1])), cupom[1] if cupom else "")
+            link = next(filter(None, map(trocar_link, links)), None)  # 1º link que deu pra trocar
+            if link:
+                # mesmo produto em vários canais = mesmo link: entra uma vez só
+                cur = db.execute(
+                    "INSERT INTO ofertas(link,titulo,preco,cupom,criado,foto,expira,fonte,origem)"
+                    " VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(link) DO UPDATE SET titulo=excluded.titulo,"
+                    " preco=excluded.preco, cupom=excluded.cupom, criado=excluded.criado,"
+                    " foto=excluded.foto, expira=excluded.expira, fonte=excluded.fonte,"
+                    " origem=excluded.origem, postado=NULL, msg_id=NULL, esgotado=NULL "
+                    "WHERE ofertas.postado < ?",  # já na fila: fica como está; postado há +3 dias: volta
+                    (link, *dados, agora.isoformat(timespec="seconds"), foto,
+                     agora.date().isoformat(), canal, origem, limite))
+                novas += cur.rowcount
+            elif any(x in (urllib.parse.urlparse(l).hostname or "") for l in links for x in SUGERIR):
+                deles = next(l for l in links if any(x in l for x in SUGERIR))
+                hoje = agora.date().isoformat()
+                db.execute(  # mesmo título hoje (veio de outro canal) = mesma sugestão
+                    "INSERT OR IGNORE INTO sugestoes(origem,titulo,preco,cupom,link,foto,criado)"
+                    " SELECT ?,?,?,?,?,?,? WHERE NOT EXISTS"
+                    " (SELECT 1 FROM sugestoes WHERE lower(titulo)=lower(?) AND criado=?)",
+                    (origem, *dados, deles, foto, hoje, titulo, hoje))
         if posts:
             db.execute("INSERT OR REPLACE INTO meta(chave,valor) VALUES(?,?)",
-                       ("ult_" + canal, str(max(p[0] for p in posts))))
+                       ("ult_" + canal, str(max(ultimo, max(p[0] for p in posts)))))
         db.commit()
     print(f"Dos canais: {novas} oferta(s) nova(s) na fila")
     return novas
+
+
+def marcar_esgotado(tg, db, grupo_id, origem, texto):
+    """Nossa oferta que veio deste post, ou com um cupom citado nele: tira da fila e,
+    se já foi postada, edita o post no canal com 🚫 ESGOTADO."""
+    codigos = set(re.findall(r"\b[A-Z0-9]{4,}\b", texto))
+    for oid, titulo, preco, cupom, link, msg_id in db.execute(
+            "SELECT id,titulo,preco,cupom,link,msg_id FROM ofertas WHERE esgotado IS NULL"
+            " AND (origem=? OR (cupom<>'' AND cupom IN (SELECT value FROM json_each(?))))",
+            (origem, json.dumps(sorted(codigos)))).fetchall():
+        if msg_id:
+            aviso = "🚫 <b>ESGOTADO</b>\n\n" + formatar(titulo, preco, cupom, link)
+            try:
+                tg.chamar("editMessageCaption", chat_id=grupo_id, message_id=msg_id,
+                          caption=aviso, parse_mode="HTML")
+            except RuntimeError:  # post sem foto é texto
+                try:
+                    tg.chamar("editMessageText", chat_id=grupo_id, message_id=msg_id,
+                              text=aviso, parse_mode="HTML")
+                except RuntimeError as e:
+                    print(f"Não consegui marcar esgotado: {e}")
+        db.execute("UPDATE ofertas SET esgotado=1 WHERE id=?", (oid,))
+    db.commit()
+
+
+def enviar_sugestoes(tg, db, dono_id, agora=None):
+    """Manda pro seu privado as ofertas de ML/Shopee de hoje (com cupom primeiro)."""
+    agora = agora or datetime.now(FUSO)
+    pendentes = db.execute(
+        "SELECT origem,titulo,preco,cupom,link,foto FROM sugestoes WHERE msg_id IS NULL AND criado=?"
+        " ORDER BY cupom='', rowid DESC LIMIT ?", (agora.date().isoformat(), MAX_SUGESTOES)).fetchall()
+    for origem, titulo, preco, cupom, link, foto in pendentes:
+        texto = (f"💡 <b>{html.escape(titulo)}</b>\n💵 {preco}\n"
+                 + (f"🎟 Cupom: <code>{html.escape(cupom)}</code>\n" if cupom else "")
+                 + f"🔗 {html.escape(link)}\n\n↩️ <i>Responda esta mensagem com o SEU link</i>")
+        try:
+            if not foto:
+                raise RuntimeError("sem foto")
+            r = tg.chamar("sendPhoto", chat_id=dono_id, photo=foto, caption=texto, parse_mode="HTML")
+        except RuntimeError:
+            r = tg.chamar("sendMessage", chat_id=dono_id, text=texto, parse_mode="HTML")
+        db.execute("UPDATE sugestoes SET msg_id=? WHERE origem=?", (r.get("message_id", 0), origem))
+        db.commit()
+    return len(pendentes)
+
+
+def aceitar_sugestao(db, resposta_a, texto):
+    """Você respondeu uma sugestão com o seu link: entra na fila. None se não era resposta a sugestão."""
+    s = db.execute("SELECT origem,titulo,preco,cupom,foto FROM sugestoes WHERE msg_id=?",
+                   (resposta_a,)).fetchone()
+    if not s:
+        return None
+    link = re.search(r"https://\S+", texto)
+    dados, erro = interpretar(f"{link[0] if link else texto} | {s[1]}")
+    if erro:
+        return f"❌ {erro}"
+    agora = datetime.now(FUSO)
+    cur = db.execute(
+        "INSERT OR IGNORE INTO ofertas(link,titulo,preco,cupom,criado,foto,expira,origem)"
+        " VALUES(?,?,?,?,?,?,?,?)",  # sem "fonte": é sua, sai antes das automáticas
+        (dados[0], s[1], s[2], s[3], agora.isoformat(timespec="seconds"), s[4],
+         agora.date().isoformat(), s[0]))
+    db.commit()
+    return f"✅ Na fila: {s[1][:50]} | {s[2]}" + (f" | cupom {s[3]}" if s[3] else "") \
+        if cur.rowcount else "⚠️ Esse link já estava na fila/postado"
 
 
 def _meta(db, chave, padrao=None):
@@ -356,7 +437,11 @@ def processar_mensagens(tg, db, dono_id):
         foto = m["photo"][-1]["file_id"] if m.get("photo") else None  # maior tamanho
         if not texto:
             continue
-        if texto.startswith(("/start", "/ajuda")):
+        resposta_a = (m.get("reply_to_message") or {}).get("message_id")
+        aceita = aceitar_sugestao(db, resposta_a, texto) if resposta_a else None
+        if aceita:
+            resposta = aceita
+        elif texto.startswith(("/start", "/ajuda")):
             resposta = AJUDA
         elif texto.startswith("/fila"):
             n = db.execute("SELECT COUNT(*) FROM ofertas WHERE postado IS NULL AND"
@@ -409,7 +494,7 @@ def postar(tg, db, grupo_id, max_posts, horas, agora=None, pausa=3, intervalo=0)
     # cupom do dia: oferta com "expira" de ontem não é mais postada
     pendentes = db.execute(
         "SELECT id,titulo,preco,cupom,link,foto FROM ofertas WHERE postado IS NULL"
-        " AND (expira IS NULL OR expira >= ?)"
+        " AND esgotado IS NULL AND (expira IS NULL OR expira >= ?)"
         # suas ofertas primeiro (na ordem em que mandou), depois as dos canais, mais novas antes
         " ORDER BY fonte IS NOT NULL, CASE WHEN fonte IS NULL THEN id ELSE -id END LIMIT ?",
         (agora.date().isoformat(), max_posts)).fetchall()
@@ -420,11 +505,12 @@ def postar(tg, db, grupo_id, max_posts, horas, agora=None, pausa=3, intervalo=0)
         try:
             if not foto:
                 raise RuntimeError("sem foto")
-            tg.chamar("sendPhoto", chat_id=grupo_id, photo=foto, caption=texto, parse_mode="HTML")
+            r = tg.chamar("sendPhoto", chat_id=grupo_id, photo=foto, caption=texto, parse_mode="HTML")
         except RuntimeError:  # sem foto, ou foto dos canais que o Telegram não conseguiu baixar
-            tg.chamar("sendMessage", chat_id=grupo_id, parse_mode="HTML", text=texto)
-        db.execute("UPDATE ofertas SET postado=? WHERE id=?",
-                   (agora.isoformat(timespec="seconds"), oid))
+            r = tg.chamar("sendMessage", chat_id=grupo_id, parse_mode="HTML", text=texto)
+        # msg_id: para editar com "ESGOTADO" depois
+        db.execute("UPDATE ofertas SET postado=?, msg_id=? WHERE id=?",
+                   (agora.isoformat(timespec="seconds"), r.get("message_id"), oid))
         db.commit()
     print(f"Postadas: {len(pendentes)}")
     return len(pendentes)
@@ -465,7 +551,14 @@ def main():
     horas = {int(h) for h in os.environ.get("HORARIOS", "9,12,15,17").split(",")}
     db = abrir_db()
     processar_mensagens(tg, db, dono)
-    buscar_fontes(db)
+    buscar_fontes(tg, db, grupo)
+    agora = datetime.now(FUSO)
+    # sugestões 1h antes de cada horário de postagem, uma leva por horário
+    leva = f"sug_{agora:%Y-%m-%d_%H}"
+    if agora.hour + 1 in horas and not _meta(db, leva):
+        enviar_sugestoes(tg, db, dono, agora)
+        db.execute("INSERT OR REPLACE INTO meta(chave,valor) VALUES(?,'1')", (leva,))
+        db.commit()
     postar(tg, db, grupo, max_posts, horas, intervalo=intervalo)
 
 

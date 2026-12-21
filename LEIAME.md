@@ -69,10 +69,14 @@ Pode mandar com foto (a oferta vai na legenda).
 Comandos: `/fila`, `/catalogo` e `/ajuda`.
 
 **Ofertas automáticas dos canais:** a cada rodada o bot lê os canais públicos da lista `FONTES`
-(no começo do `bot.py`), pega as ofertas das últimas 3h, troca o link pelo seu código de afiliado
-(`AMAZON_TAG`; Mercado Livre só quando `ML_ATIVO = True`) e põe na fila. Shopee e AliExpress são pulados.
-As ofertas que você manda sempre saem antes das dos canais.
-O bot posta nos horários 9h, 12h, 15h e 17h (Brasília): cerca de 4 ofertas em cada (mude em HORARIOS).
+(no começo do `bot.py`) e pega as ofertas das últimas 3h:
+- **Amazon:** troca o link pelo seu código (`AMAZON_TAG`) e põe na fila sozinho.
+- **Mercado Livre e Shopee:** 1h antes de cada horário (8h, 11h, 14h, 16h) o bot te manda até 5 sugestões
+  no privado (com cupom primeiro). Toque em **Responder** na sugestão e cole o SEU link: entra na fila.
+- **Esgotado:** se o canal de origem marcar o post como esgotado, ou avisar que o cupom acabou,
+  o bot edita o seu post com 🚫 ESGOTADO e tira da fila o que ainda não saiu.
+
+As ofertas que você manda (e as sugestões que você aceita) saem antes das automáticas.
 
 ## Limitações para saber
 - O GitHub pode atrasar a rodada de 15 min em alguns minutos, então as respostas do bot não são instantâneas.

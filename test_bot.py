@@ -116,47 +116,80 @@ class Testes(unittest.TestCase):
         self.assertEqual(postados, 9)  # 4 às 9h, 4 às 12h, 1 às 15h (acabou a fila)
         self.assertTrue(all(c == -100 for c, _ in tg.enviadas[1:]))
 
-    def test_canais_trocam_link_e_nao_repetem(self):
+    def test_canais_amazon_sugestao_e_esgotado(self):
         def post(pid, quando, corpo):
             return (f'<div data-post="X/{pid}"><a class="tgme_widget_message_photo_wrap" '
                     f"style=\"background-image:url('https://cdn.telesco.pe/{pid}.jpg')\"></a>"
                     f'<div class="tgme_widget_message_text js-message_text">{corpo}</div>'
                     f'<time datetime="{quando}" class="time"></time></div>')
-        pagina = "".join([
-            post(10, "2026-12-21T14:00:00+00:00",  # 11h Brasília: mais de 3h, não pega
-                 '🔥 Velho<br/>💵 R&#036; 10<br/><a href="https://amzn.to/velho">x</a>'),
-            post(11, "2026-12-21T16:30:00+00:00",
-                 '<i><b>🔥</b></i> Mouse G203<br/><br/>💵 R&#036;104,30<br/>🎟 Cupom: GAMER10<br/>'
-                 '🔗 <a href="https://amzn.to/mouse">https://amzn.to/mouse</a>'),
-            post(12, "2026-12-21T16:40:00+00:00",
-                 '💵 Kit Meia<br/>💰 R&#036; 76<br/>com cupom:<br/>RESGATE O CUPOM<br/>'
-                 '<a href="https://meli.la/meia">x</a>'),
-            post(13, "2026-12-21T16:50:00+00:00",
-                 'Lava Louças<br/>R&#036; 1655,08<br/><a href="https://s.shopee.com.br/x">x</a>'),
-        ])
-        web = {
-            "https://amzn.to/mouse": ("https://www.amazon.com.br/dp/B087CT8PWY?tag=outro-20", ""),
-            "https://meli.la/meia": ("https://www.mercadolivre.com.br/social/fulano?matt_word=fulano&ref=x",
-                                     '<a href="https://produto.mercadolivre.com.br/MLB-123-kit-meia_JM">'
-                                     '<a href="https://produto.mercadolivre.com.br/MLB-999-outra_JM">'),
+        posts = {
+            10: post(10, "2026-12-21T14:00:00+00:00",  # 11h Brasília: mais de 3h, não pega
+                     '🔥 Velho<br/>💵 R&#036; 10<br/><a href="https://amzn.to/velho">x</a>'),
+            11: post(11, "2026-12-21T16:30:00+00:00",
+                     '<i><b>🔥</b></i> Mouse G203<br/><br/>💵 R&#036;104,30<br/>🎟 Cupom: GAMER10<br/>'
+                     '🔗 <a href="https://amzn.to/mouse">https://amzn.to/mouse</a>'),
+            12: post(12, "2026-12-21T16:40:00+00:00",
+                     '💵 Kit Meia<br/>💰 R&#036; 76<br/>com cupom:<br/>RESGATE O CUPOM<br/>'
+                     '<a href="https://meli.la/meia">x</a>'),
+            13: post(13, "2026-12-21T16:50:00+00:00",
+                     'ACABOU DE CAIR! Lava Louças<br/>R&#036; 1655,08<br/>🎟 Cupom: LAVA50<br/>'
+                     '<a href="https://s.shopee.com.br/x">x</a>'),
+            14: post(14, "2026-12-21T16:55:00+00:00",
+                     'Kabum<br/>R&#036; 999<br/><a href="https://aoferta.net/kabum">x</a>'),
         }
-        original, bot.baixar = bot.baixar, lambda u: (pagina and ("", pagina)) if "t.me/s/" in u else web.get(u, (u, ""))
+        pagina = {"html": "".join(posts.values())}
+        web = {"https://amzn.to/mouse": ("https://www.amazon.com.br/dp/B087CT8PWY?tag=outro-20", ""),
+               "https://aoferta.net/kabum": ("https://www.kabum.com.br/produto/1", "")}
+        abertos = []
+        def falso_baixar(u):
+            abertos.append(u)
+            return ("", pagina["html"]) if "t.me/s/" in u else web.get(u, (u, ""))
+        original, bot.baixar = bot.baixar, falso_baixar
         self.addCleanup(setattr, bot, "baixar", original)
+        tg = FalsoTelegram()
         agora = datetime(2026, 12, 21, 14, 0, tzinfo=bot.FUSO)  # 17h UTC
 
-        self.assertEqual(bot.buscar_fontes(self.db, agora), 1)  # mesmo mouse nos 3 canais: entra 1 vez
+        # Amazon entra com o nosso código; mesmo mouse nos 3 canais entra 1 vez só
+        self.assertEqual(bot.buscar_fontes(tg, self.db, -100, agora), 1)
         linha = self.db.execute("SELECT link,titulo,preco,cupom,foto FROM ofertas").fetchone()
         self.assertEqual(linha, ("https://www.amazon.com.br/dp/B087CT8PWY?tag=m77tech-20", "Mouse G203",
                                  "R$ 104,30", "GAMER10", "https://cdn.telesco.pe/11.jpg"))
-        self.assertEqual(bot.buscar_fontes(self.db, agora), 0)  # rodada seguinte: nada repetido
+        self.assertFalse([u for u in abertos if "meli.la" in u or "shopee" in u])  # ML/Shopee nem abre
+        self.assertEqual(bot.buscar_fontes(tg, self.db, -100, agora), 0)  # rodada seguinte: nada repetido
 
-        # com o ML ligado, a meia entra com o NOSSO código, e o falso cupom "RESGATE" não
-        self.db.execute("DELETE FROM meta")
-        self.addCleanup(setattr, bot, "ML_ATIVO", bot.ML_ATIVO)
-        bot.ML_ATIVO = True
-        bot.buscar_fontes(self.db, agora)
-        meia = self.db.execute("SELECT link,cupom FROM ofertas WHERE titulo='Kit Meia'").fetchone()
-        self.assertEqual(meia, ("https://produto.mercadolivre.com.br/MLB-123-kit-meia_JM?" + bot.ML_AFILIADO, ""))
+        # ML e Shopee viram sugestão (Kabum não); com cupom vem primeiro; "RESGATE" não é cupom
+        self.assertEqual(bot.enviar_sugestoes(tg, self.db, 111, agora), 2)
+        self.assertIn("LAVA50", tg.enviadas[0][1])
+        self.assertIn("Kit Meia", tg.enviadas[1][1])
+        self.assertNotIn("Cupom", tg.enviadas[1][1])
+        self.assertEqual(bot.enviar_sugestoes(tg, self.db, 111, agora), 0)  # não manda 2 vezes
+
+        # você responde a sugestão da Shopee com o seu link -> entra na fila como sua (sai primeiro)
+        self.db.execute("UPDATE sugestoes SET msg_id=500 WHERE origem LIKE '%/13'")
+        resp = {"update_id": 9, "message": {"text": "https://s.shopee.com.br/MEU", "reply_to_message": {"message_id": 500},
+                                            "from": {"id": 111}, "chat": {"type": "private", "id": 111}}}
+        tg2 = FalsoTelegram([resp])
+        bot.processar_mensagens(tg2, self.db, 111)
+        self.assertIn("✅ Na fila", tg2.enviadas[-1][1])
+        bot.postar(tg2, self.db, -100, 1, range(24), agora, pausa=0)
+        self.assertIn("s.shopee.com.br/MEU", tg2.enviadas[-1][1])
+        self.assertIn("LAVA50", tg2.enviadas[-1][1])
+
+        # o canal de origem edita o post da Lava Louças pra "ESGOTADO" -> editamos o nosso post
+        self.db.execute("UPDATE ofertas SET msg_id=777 WHERE origem LIKE '%/13'")
+        pagina["html"] = pagina["html"].replace("ACABOU DE CAIR!", "❌ ESGOTADO")
+        editados = []
+        tg2.chamar = lambda metodo, **p: editados.append((metodo, p.get("message_id"), p.get("caption")))
+        bot.buscar_fontes(tg2, self.db, -100, agora)
+        self.assertEqual(editados[0][:2], ("editMessageCaption", "777"))
+        self.assertTrue(editados[0][2].startswith("🚫 <b>ESGOTADO</b>"))
+        bot.buscar_fontes(tg2, self.db, -100, agora)
+        self.assertEqual(len(editados), 1)  # não edita de novo
+
+        # outro canal avisa "cupom GAMER10 acabou" -> o mouse (ainda na fila) não é mais postado
+        pagina["html"] += post(20, "2026-12-21T17:00:00+00:00", "Cupom GAMER10 acabou, galera")
+        bot.buscar_fontes(tg2, self.db, -100, agora)
+        self.assertEqual(bot.postar(FalsoTelegram(), self.db, -100, 5, range(24), agora, pausa=0), 0)
 
     def test_suas_ofertas_antes_das_dos_canais(self):
         self.db.execute("INSERT INTO ofertas(link,titulo,fonte) VALUES('https://a.com/1','Canal velho','X')")
