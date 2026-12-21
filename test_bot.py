@@ -168,13 +168,24 @@ class Testes(unittest.TestCase):
 
         # você responde a sugestão da Shopee com o seu link -> entra na fila como sua (sai primeiro)
         self.db.execute("UPDATE sugestoes SET msg_id=500 WHERE origem LIKE '%/13'")
-        resp = {"update_id": 9, "message": {"text": "https://s.shopee.com.br/MEU", "reply_to_message": {"message_id": 500},
-                                            "from": {"id": 111}, "chat": {"type": "private", "id": 111}}}
-        tg2 = FalsoTelegram([resp])
+        sugestao = {"message_id": 500, "photo": [{"file_id": "p"}, {"file_id": "fotoG"}],  # como o Telegram manda
+                    "caption": "💡 Lava Louças\n💵 R$ 1.655,08\n🎟 Cupom: LAVA50\n🔗 https://s.shopee.com.br/x\n\n↩️ Responda"}
+        def de_voce(uid, texto, **extra):
+            return {"update_id": uid, "message": {"text": texto, "from": {"id": 111},
+                                                  "chat": {"type": "private", "id": 111}, **extra}}
+        tg2 = FalsoTelegram([
+            de_voce(8, "https://s.shopee.com.br/SOLTO"),                                   # link solto
+            de_voce(9, "https://s.shopee.com.br/MEU", reply_to_message=sugestao),          # respondendo
+            de_voce(10, "https://meli.la/TESTE", reply_to_message={"message_id": 1, "caption": "💡 Kit Samsung\n💵 R$ 1.168,00"}),
+        ])
         bot.processar_mensagens(tg2, self.db, 111)
-        self.assertIn("✅ Na fila", tg2.enviadas[-1][1])
+        self.assertIn("Responder", tg2.enviadas[0][1])            # explica em vez de pedir o formato
+        self.assertIn("✅ Na fila: Lava Louças | R$ 1.655,08 | cupom LAVA50", tg2.enviadas[1][1])
+        self.assertIn("✅ Na fila: Kit Samsung", tg2.enviadas[2][1])  # sugestão que o bot nem conhecia
+        self.db.execute("DELETE FROM ofertas WHERE titulo='Kit Samsung'")
         bot.postar(tg2, self.db, -100, 1, range(24), agora, pausa=0)
         self.assertIn("s.shopee.com.br/MEU", tg2.enviadas[-1][1])
+        self.assertIn("[foto fotoG]", tg2.enviadas[-1][1])  # foto da própria sugestão
         self.assertIn("LAVA50", tg2.enviadas[-1][1])
 
         # o canal de origem edita o post da Lava Louças pra "ESGOTADO" -> editamos o nosso post

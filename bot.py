@@ -417,24 +417,31 @@ def enviar_sugestoes(tg, db, dono_id, agora=None):
     return len(pendentes)
 
 
-def aceitar_sugestao(db, resposta_a, texto):
-    """Você respondeu uma sugestão com o seu link: entra na fila. None se não era resposta a sugestão."""
-    s = db.execute("SELECT origem,titulo,preco,cupom,foto FROM sugestoes WHERE msg_id=?",
-                   (resposta_a,)).fetchone()
-    if not s:
+def aceitar_sugestao(db, respondida, texto):
+    """Você respondeu uma sugestão (💡) com o seu link: entra na fila.
+    Os dados vêm da própria mensagem respondida. None se não era resposta a uma sugestão."""
+    corpo = respondida.get("caption") or respondida.get("text") or ""
+    titulo = re.search(r"💡\s*(.+)", corpo)
+    if not titulo:
         return None
+    preco = re.search(r"💵\s*(.+)", corpo)
+    cupom = re.search(r"Cupom:\s*(\S+)", corpo)
+    foto = respondida["photo"][-1]["file_id"] if respondida.get("photo") else None
+    origem = db.execute("SELECT origem FROM sugestoes WHERE msg_id=?",
+                        (respondida.get("message_id"),)).fetchone()  # para o aviso de esgotado
     link = re.search(r"https://\S+", texto)
-    dados, erro = interpretar(f"{link[0] if link else texto} | {s[1]}")
+    dados, erro = interpretar(f"{link[0] if link else texto} | {titulo[1]}")
     if erro:
         return f"❌ {erro}"
     agora = datetime.now(FUSO)
+    preco, cupom = preco[1].strip() if preco else "", cupom[1] if cupom else ""
     cur = db.execute(
         "INSERT OR IGNORE INTO ofertas(link,titulo,preco,cupom,criado,foto,expira,origem)"
         " VALUES(?,?,?,?,?,?,?,?)",  # sem "fonte": é sua, sai antes das automáticas
-        (dados[0], s[1], s[2], s[3], agora.isoformat(timespec="seconds"), s[4],
-         agora.date().isoformat(), s[0]))
+        (dados[0], dados[1], preco, cupom, agora.isoformat(timespec="seconds"), foto,
+         agora.date().isoformat(), origem[0] if origem else None))
     db.commit()
-    return f"✅ Na fila: {s[1][:50]} | {s[2]}" + (f" | cupom {s[3]}" if s[3] else "") \
+    return f"✅ Na fila: {dados[1][:50]} | {preco}" + (f" | cupom {cupom}" if cupom else "") \
         if cur.rowcount else "⚠️ Esse link já estava na fila/postado"
 
 
@@ -459,8 +466,8 @@ def processar_mensagens(tg, db, dono_id):
         foto = m["photo"][-1]["file_id"] if m.get("photo") else None  # maior tamanho
         if not texto:
             continue
-        resposta_a = (m.get("reply_to_message") or {}).get("message_id")
-        aceita = aceitar_sugestao(db, resposta_a, texto) if resposta_a else None
+        respondida = m.get("reply_to_message")
+        aceita = aceitar_sugestao(db, respondida, texto) if respondida else None
         if aceita:
             resposta = aceita
         elif texto.startswith(("/start", "/ajuda")):
@@ -477,6 +484,11 @@ def processar_mensagens(tg, db, dono_id):
             resposta = adicionar_catalogo(db, texto[4:], foto)
         elif CUPOM_RE.search(texto):
             resposta = aplicar_cupons(db, texto)
+        elif re.fullmatch(r"https://\S+", texto):  # só um link: faltou dizer de qual produto é
+            resposta = ("Recebi só o link, então não sei de qual produto é. 🙂\n\n"
+                        "Se for de uma sugestão 💡: arraste a sugestão pra esquerda (ou segure e toque "
+                        "em Responder) e cole o link ali.\n\n"
+                        "Se for uma oferta sua: link | título | preço | cupom")
         else:
             ok, avisos = 0, []
             for linha in texto.splitlines():
