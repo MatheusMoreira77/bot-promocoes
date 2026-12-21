@@ -1,5 +1,6 @@
 """Testes com um Telegram falso (não usa internet nem o seu bot)."""
 import os
+import re
 import tempfile
 import unittest
 from datetime import datetime
@@ -114,6 +115,58 @@ class Testes(unittest.TestCase):
                        for h in range(8, 19) for m in (7, 22, 37, 52))
         self.assertEqual(postados, 9)  # 4 às 9h, 4 às 12h, 1 às 15h (acabou a fila)
         self.assertTrue(all(c == -100 for c, _ in tg.enviadas[1:]))
+
+    def test_canais_trocam_link_e_nao_repetem(self):
+        def post(pid, quando, corpo):
+            return (f'<div data-post="X/{pid}"><a class="tgme_widget_message_photo_wrap" '
+                    f"style=\"background-image:url('https://cdn.telesco.pe/{pid}.jpg')\"></a>"
+                    f'<div class="tgme_widget_message_text js-message_text">{corpo}</div>'
+                    f'<time datetime="{quando}" class="time"></time></div>')
+        pagina = "".join([
+            post(10, "2026-12-21T14:00:00+00:00",  # 11h Brasília: mais de 3h, não pega
+                 '🔥 Velho<br/>💵 R&#036; 10<br/><a href="https://amzn.to/velho">x</a>'),
+            post(11, "2026-12-21T16:30:00+00:00",
+                 '<i><b>🔥</b></i> Mouse G203<br/><br/>💵 R&#036;104,30<br/>🎟 Cupom: GAMER10<br/>'
+                 '🔗 <a href="https://amzn.to/mouse">https://amzn.to/mouse</a>'),
+            post(12, "2026-12-21T16:40:00+00:00",
+                 '💵 Kit Meia<br/>💰 R&#036; 76<br/>com cupom:<br/>RESGATE O CUPOM<br/>'
+                 '<a href="https://meli.la/meia">x</a>'),
+            post(13, "2026-12-21T16:50:00+00:00",
+                 'Lava Louças<br/>R&#036; 1655,08<br/><a href="https://s.shopee.com.br/x">x</a>'),
+        ])
+        web = {
+            "https://amzn.to/mouse": ("https://www.amazon.com.br/dp/B087CT8PWY?tag=outro-20", ""),
+            "https://meli.la/meia": ("https://www.mercadolivre.com.br/social/fulano?matt_word=fulano&ref=x",
+                                     '<a href="https://produto.mercadolivre.com.br/MLB-123-kit-meia_JM">'
+                                     '<a href="https://produto.mercadolivre.com.br/MLB-999-outra_JM">'),
+        }
+        original, bot.baixar = bot.baixar, lambda u: (pagina and ("", pagina)) if "t.me/s/" in u else web.get(u, (u, ""))
+        self.addCleanup(setattr, bot, "baixar", original)
+        agora = datetime(2026, 12, 21, 14, 0, tzinfo=bot.FUSO)  # 17h UTC
+
+        self.assertEqual(bot.buscar_fontes(self.db, agora), 1)  # mesmo mouse nos 3 canais: entra 1 vez
+        linha = self.db.execute("SELECT link,titulo,preco,cupom,foto FROM ofertas").fetchone()
+        self.assertEqual(linha, ("https://www.amazon.com.br/dp/B087CT8PWY?tag=m77tech-20", "Mouse G203",
+                                 "R$ 104,30", "GAMER10", "https://cdn.telesco.pe/11.jpg"))
+        self.assertEqual(bot.buscar_fontes(self.db, agora), 0)  # rodada seguinte: nada repetido
+
+        # com o ML ligado, a meia entra com o NOSSO código, e o falso cupom "RESGATE" não
+        self.db.execute("DELETE FROM meta")
+        self.addCleanup(setattr, bot, "ML_ATIVO", bot.ML_ATIVO)
+        bot.ML_ATIVO = True
+        bot.buscar_fontes(self.db, agora)
+        meia = self.db.execute("SELECT link,cupom FROM ofertas WHERE titulo='Kit Meia'").fetchone()
+        self.assertEqual(meia, ("https://produto.mercadolivre.com.br/MLB-123-kit-meia_JM?" + bot.ML_AFILIADO, ""))
+
+    def test_suas_ofertas_antes_das_dos_canais(self):
+        self.db.execute("INSERT INTO ofertas(link,titulo,fonte) VALUES('https://a.com/1','Canal velho','X')")
+        self.db.execute("INSERT INTO ofertas(link,titulo,fonte) VALUES('https://a.com/2','Canal novo','X')")
+        self.db.execute("INSERT INTO ofertas(link,titulo) VALUES('https://a.com/3','Minha 1')")
+        self.db.execute("INSERT INTO ofertas(link,titulo) VALUES('https://a.com/4','Minha 2')")
+        tg = FalsoTelegram()
+        bot.postar(tg, self.db, -100, 4, range(24), datetime(2026, 12, 21, 12, tzinfo=bot.FUSO), pausa=0)
+        ordem = [re.search(r"<b>(.*?)</b>", t)[1] for _, t in tg.enviadas]
+        self.assertEqual(ordem, ["Minha 1", "Minha 2", "Canal novo", "Canal velho"])
 
     def test_valor(self):
         self.assertEqual(bot.valor("R$ 1.299,90"), 1299.9)

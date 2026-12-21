@@ -29,6 +29,20 @@ HOSTS_OK = (
     "mercadolivre.com.br", "mercadolivre.com", "meli.la",
 )
 
+# Canais públicos de onde o bot pega ofertas sozinho, trocando o link pelo nosso
+FONTES = ("Fraguas84Oficial", "PoisonPromos", "HardTecPromocoes")
+AMAZON_TAG = "m77tech-20"
+ML_AFILIADO = "matt_word=sama5819882&matt_tool=81351050"
+ML_ATIVO = False  # liga quando o painel do ML confirmar o clique do teste
+HORAS_FRESCA = 3  # post dos canais mais velho que isso não é pego
+PRECO_RE = re.compile(r"R\$\s*([\d.,]+)")
+# "Cupom: CODIGO" no fim da linha (ou "... ou OUTRO"); "cupom:\nRESGATE..." não conta
+CUPOM_POST_RE = re.compile(r"(?i:cupom):[ \t]*([A-Z0-9]{4,})[ \t]*(?:$|ou\b|\+)", re.M)
+SEM_TROCA = ("shopee", "shope.ee", "aliexpress", "magazinevoce", "wa.me")  # não abre esses
+ASIN_RE = re.compile(r"/(?:dp|gp/product)/([A-Z0-9]{10})")
+ML_PRODUTO_RE = re.compile(
+    r'href="(https://(?:produto\.|www\.)?mercadolivre\.com\.br/[^"?#]*MLB-?\d+[^"?#]*)')
+
 AJUDA = (
     "Como usar:\n"
     "1) Oferta avulsa (uma por linha; pode mandar com foto):\n"
@@ -105,7 +119,7 @@ def abrir_db(caminho=DB):
     db.execute(
         "CREATE TABLE IF NOT EXISTS catalogo(link TEXT PRIMARY KEY, titulo TEXT, marca TEXT,"
         "preco REAL, preco_de REAL, foto TEXT)")
-    for col in ("foto", "expira"):  # colunas novas na fila que já existe no GitHub
+    for col in ("foto", "expira", "fonte"):  # colunas novas na fila que já existe no GitHub
         try:
             db.execute(f"ALTER TABLE ofertas ADD COLUMN {col} TEXT")
         except sqlite3.OperationalError:
@@ -234,6 +248,93 @@ def formatar(titulo, preco, cupom, link):
     return "\n".join(linhas)
 
 
+def baixar(url):
+    """GET simples -> (url final depois dos redirecionamentos, html). Nunca levanta erro."""
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+    try:
+        with urllib.request.urlopen(req, timeout=10) as r:
+            if "amazon." in r.geturl():  # da Amazon só precisamos do endereço final
+                return r.geturl(), ""
+            return r.geturl(), r.read(800_000).decode("utf-8", "replace")
+    except urllib.error.HTTPError as e:
+        return e.geturl(), ""  # ex.: Amazon bloqueia robô, mas a URL final já serve
+    except (OSError, ValueError):
+        return url, ""
+
+
+def trocar_link(link):
+    """Link de afiliado de outro grupo -> o mesmo produto com o NOSSO código (ou None)."""
+    host = urllib.parse.urlparse(link).hostname or ""
+    if not host or host == "t.me" or any(x in host for x in SEM_TROCA):
+        return None
+    # link direto da Amazon nem precisa abrir
+    final, pagina = (link, "") if host.endswith("amazon.com.br") else baixar(link)
+    host = urllib.parse.urlparse(final).hostname or ""
+    asin = ASIN_RE.search(final)
+    if host.endswith("amazon.com.br") and asin:
+        return f"https://www.amazon.com.br/dp/{asin[1]}?tag={AMAZON_TAG}"
+    if host.endswith("mercadolivre.com.br") and ML_ATIVO:
+        base = final.split("?")[0]
+        if "/social/" in base:  # meli.la cai na vitrine do afiliado; o 1º produto é o do post
+            m = ML_PRODUTO_RE.search(pagina)
+            base = m[1] if m else ""
+        if re.search(r"MLB-?\d+", base):
+            return f"{base}?{ML_AFILIADO}"
+    return None
+
+
+def ler_canal(canal, agora):
+    """Posts recentes de um canal público (página t.me/s/canal): [(id, texto, links, foto)]."""
+    _, pagina = baixar(f"https://t.me/s/{canal}")
+    posts = []
+    for bloco in pagina.split('data-post="')[1:]:
+        pid = re.match(r"[^/\"]+/(\d+)", bloco)
+        quando = re.search(r'<time datetime="([^"]+)"', bloco)
+        corpo = re.search(r"js-message_text[^>]*>(.*?)</div>", bloco, re.S)
+        if not (pid and quando and corpo):
+            continue
+        if agora - datetime.fromisoformat(quando[1]) > timedelta(hours=HORAS_FRESCA):
+            continue
+        links = [html.unescape(l) for l in re.findall(r'href="(https://[^"]+)"', corpo[1])]
+        texto = html.unescape(re.sub(r"<[^>]+>", "", re.sub(r"<br\s*/?>", "\n", corpo[1])))
+        foto = re.search(r"message_photo_wrap[^>]*background-image:url\('(https://[^']+)'\)", bloco)
+        posts.append((int(pid[1]), texto, links, foto[1] if foto else None))
+    return posts
+
+
+def buscar_fontes(db, agora=None):
+    """Pega as ofertas novas dos canais FONTES, troca o link pelo nosso e põe na fila."""
+    agora = agora or datetime.now(FUSO)
+    limite = (agora - timedelta(days=DIAS_SEM_REPETIR)).isoformat(timespec="seconds")
+    novas = 0
+    for canal in FONTES:
+        ultimo = int(_meta(db, "ult_" + canal, 0))
+        posts = [p for p in ler_canal(canal, agora) if p[0] > ultimo]
+        for _, texto, links, foto in posts:
+            preco = PRECO_RE.search(texto)
+            link = next(filter(None, map(trocar_link, links)), None)  # 1º link que deu pra trocar
+            if not (preco and valor(preco[1]) and link):
+                continue  # Shopee, AliExpress, aviso sem produto...
+            titulo = re.sub(r"^\W+", "", next((l for l in texto.splitlines() if l.strip()), ""))
+            cupom = CUPOM_POST_RE.search(texto)
+            # mesmo produto em vários canais = mesmo link: entra uma vez só
+            cur = db.execute(
+                "INSERT INTO ofertas(link,titulo,preco,cupom,criado,foto,expira,fonte)"
+                " VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(link) DO UPDATE SET titulo=excluded.titulo,"
+                " preco=excluded.preco, cupom=excluded.cupom, criado=excluded.criado,"
+                " foto=excluded.foto, expira=excluded.expira, fonte=excluded.fonte, postado=NULL "
+                "WHERE ofertas.postado < ?",  # já na fila: fica como está; postado há +3 dias: volta
+                (link, titulo[:100], reais(valor(preco[1])), cupom[1] if cupom else "",
+                 agora.isoformat(timespec="seconds"), foto, agora.date().isoformat(), canal, limite))
+            novas += cur.rowcount
+        if posts:
+            db.execute("INSERT OR REPLACE INTO meta(chave,valor) VALUES(?,?)",
+                       ("ult_" + canal, str(max(p[0] for p in posts))))
+        db.commit()
+    print(f"Dos canais: {novas} oferta(s) nova(s) na fila")
+    return novas
+
+
 def _meta(db, chave, padrao=None):
     r = db.execute("SELECT valor FROM meta WHERE chave=?", (chave,)).fetchone()
     return r[0] if r else padrao
@@ -308,15 +409,19 @@ def postar(tg, db, grupo_id, max_posts, horas, agora=None, pausa=3, intervalo=0)
     # cupom do dia: oferta com "expira" de ontem não é mais postada
     pendentes = db.execute(
         "SELECT id,titulo,preco,cupom,link,foto FROM ofertas WHERE postado IS NULL"
-        " AND (expira IS NULL OR expira >= ?) ORDER BY id LIMIT ?",
+        " AND (expira IS NULL OR expira >= ?)"
+        # suas ofertas primeiro (na ordem em que mandou), depois as dos canais, mais novas antes
+        " ORDER BY fonte IS NOT NULL, CASE WHEN fonte IS NULL THEN id ELSE -id END LIMIT ?",
         (agora.date().isoformat(), max_posts)).fetchall()
     for i, (oid, titulo, preco, cupom, link, foto) in enumerate(pendentes):
         if i:
             time.sleep(pausa)  # respeita o limite do Telegram
         texto = formatar(titulo, preco, cupom, link)
-        if foto:
+        try:
+            if not foto:
+                raise RuntimeError("sem foto")
             tg.chamar("sendPhoto", chat_id=grupo_id, photo=foto, caption=texto, parse_mode="HTML")
-        else:
+        except RuntimeError:  # sem foto, ou foto dos canais que o Telegram não conseguiu baixar
             tg.chamar("sendMessage", chat_id=grupo_id, parse_mode="HTML", text=texto)
         db.execute("UPDATE ofertas SET postado=? WHERE id=?",
                    (agora.isoformat(timespec="seconds"), oid))
@@ -360,6 +465,7 @@ def main():
     horas = {int(h) for h in os.environ.get("HORARIOS", "9,12,15,17").split(",")}
     db = abrir_db()
     processar_mensagens(tg, db, dono)
+    buscar_fontes(db)
     postar(tg, db, grupo, max_posts, horas, intervalo=intervalo)
 
 

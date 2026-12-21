@@ -67,6 +67,11 @@ Pode mandar com foto (a oferta vai na legenda).
 - Preço mudou? Mande o `/add` do produto de novo com o preço novo.
 
 Comandos: `/fila`, `/catalogo` e `/ajuda`.
+
+**Ofertas automáticas dos canais:** a cada rodada o bot lê os canais públicos da lista `FONTES`
+(no começo do `bot.py`), pega as ofertas das últimas 3h, troca o link pelo seu código de afiliado
+(`AMAZON_TAG`; Mercado Livre só quando `ML_ATIVO = True`) e põe na fila. Shopee e AliExpress são pulados.
+As ofertas que você manda sempre saem antes das dos canais.
 O bot posta nos horários 9h, 12h, 15h e 17h (Brasília): cerca de 4 ofertas em cada (mude em HORARIOS).
 
 ## Limitações para saber
