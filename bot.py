@@ -207,7 +207,7 @@ def descobrir(tg):
 
 def main():
     carregar_env()
-    token = os.environ.get("BOT_TOKEN")
+    token = os.environ.get("BOT_TOKEN", "").strip()  # tira Enter/espaço colados por engano
     if not token:
         sys.exit("Falta BOT_TOKEN (veja o .env.example).")
     tg = Telegram(token)
