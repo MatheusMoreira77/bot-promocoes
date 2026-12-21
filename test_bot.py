@@ -34,6 +34,8 @@ class Testes(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()
         self.db = bot.abrir_db(os.path.join(self.dir.name, "t.db"))
+        original, bot.foto_envio = bot.foto_envio, lambda f: f  # testes sem internet
+        self.addCleanup(setattr, bot, "foto_envio", original)
 
     def tearDown(self):
         self.db.close()

@@ -89,10 +89,18 @@ class Telegram:
         self.base = f"https://api.telegram.org/bot{token}/"
 
     def chamar(self, metodo, **params):
-        dados = urllib.parse.urlencode(params).encode()
+        dados, cabecalho = urllib.parse.urlencode(params).encode(), {}
+        if any(isinstance(v, bytes) for v in params.values()):  # foto como arquivo: multipart
+            limite = f"bot{time.time_ns()}"
+            dados = b"".join(
+                f'--{limite}\r\nContent-Disposition: form-data; name="{k}"'.encode()
+                + (b'; filename="foto.jpg"\r\nContent-Type: image/jpeg\r\n\r\n' + v if isinstance(v, bytes)
+                   else f"\r\n\r\n{v}".encode()) + b"\r\n"
+                for k, v in params.items()) + f"--{limite}--\r\n".encode()
+            cabecalho = {"Content-Type": f"multipart/form-data; boundary={limite}"}
         for _ in range(3):
             try:
-                req = urllib.request.Request(self.base + metodo, data=dados)
+                req = urllib.request.Request(self.base + metodo, data=dados, headers=cabecalho)
                 with urllib.request.urlopen(req, timeout=30) as r:
                     return json.load(r)["result"]
             except urllib.error.HTTPError as e:
@@ -266,6 +274,19 @@ def baixar(url):
         return url, ""
 
 
+def foto_envio(foto):
+    """file_id do Telegram passa direto; foto dos canais (URL) o bot baixa e manda o arquivo,
+    porque o Telegram não consegue baixar desses links sozinho."""
+    if not foto or not foto.startswith("https://"):
+        return foto
+    try:
+        req = urllib.request.Request(foto, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=15) as r:
+            return r.read(5_000_000)
+    except (OSError, ValueError):
+        return None
+
+
 def trocar_link(link):
     """Link de afiliado de outro grupo -> o mesmo produto com o NOSSO código (ou None)."""
     host = urllib.parse.urlparse(link).hostname or ""
@@ -385,9 +406,10 @@ def enviar_sugestoes(tg, db, dono_id, agora=None):
                  + (f"🎟 Cupom: <code>{html.escape(cupom)}</code>\n" if cupom else "")
                  + f"🔗 {html.escape(link)}\n\n↩️ <i>Responda esta mensagem com o SEU link</i>")
         try:
-            if not foto:
+            arquivo = foto_envio(foto)
+            if not arquivo:
                 raise RuntimeError("sem foto")
-            r = tg.chamar("sendPhoto", chat_id=dono_id, photo=foto, caption=texto, parse_mode="HTML")
+            r = tg.chamar("sendPhoto", chat_id=dono_id, photo=arquivo, caption=texto, parse_mode="HTML")
         except RuntimeError:
             r = tg.chamar("sendMessage", chat_id=dono_id, text=texto, parse_mode="HTML")
         db.execute("UPDATE sugestoes SET msg_id=? WHERE origem=?", (r.get("message_id", 0), origem))
@@ -503,9 +525,10 @@ def postar(tg, db, grupo_id, max_posts, horas, agora=None, pausa=3, intervalo=0)
             time.sleep(pausa)  # respeita o limite do Telegram
         texto = formatar(titulo, preco, cupom, link)
         try:
-            if not foto:
+            arquivo = foto_envio(foto)
+            if not arquivo:
                 raise RuntimeError("sem foto")
-            r = tg.chamar("sendPhoto", chat_id=grupo_id, photo=foto, caption=texto, parse_mode="HTML")
+            r = tg.chamar("sendPhoto", chat_id=grupo_id, photo=arquivo, caption=texto, parse_mode="HTML")
         except RuntimeError:  # sem foto, ou foto dos canais que o Telegram não conseguiu baixar
             r = tg.chamar("sendMessage", chat_id=grupo_id, parse_mode="HTML", text=texto)
         # msg_id: para editar com "ESGOTADO" depois
