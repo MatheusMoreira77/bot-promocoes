@@ -568,7 +568,9 @@ def processar_mensagens(tg, db, dono_id):
         elif texto.startswith("/add"):
             resposta = adicionar_catalogo(db, texto[4:], foto)
         elif CUPOM_RE.search(texto):
-            resposta = enfileirar_cupons(db, texto) + "\n\nProdutos do /add:\n" + aplicar_cupons(db, texto)
+            resposta, produtos = enfileirar_cupons(db, texto), aplicar_cupons(db, texto)
+            if "✅" in produtos or "⏸️" in produtos:  # nenhum produto do /add combinou: nem menciona
+                resposta += "\n\nProdutos do /add:\n" + produtos
         elif re.fullmatch(r"https://\S+", texto):  # só um link: faltou dizer de qual produto é
             resposta = ("Recebi só o link, então não sei de qual produto é. 🙂\n\n"
                         "Se for de uma sugestão 💡: arraste a sugestão pra esquerda (ou segure e toque "

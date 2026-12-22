@@ -193,7 +193,7 @@ class Testes(unittest.TestCase):
                  "Válido até 07.01, em produtos elegíveis.\n🔗 https://bit.ly/4DgqYKK")
         tg = FalsoTelegram([msg(1, texto), msg(2, texto), msg(3, "/catalogo")])
         bot.processar_mensagens(tg, self.db, 111)
-        self.assertIn("Post com 2 cupom(ns)", tg.enviadas[0][1])
+        self.assertEqual(tg.enviadas[0][1], "✅ Post com 2 cupom(ns) na fila do canal")  # sem avisos do /add
         self.assertIn("já mandou", tg.enviadas[1][1])
         self.assertIn("⏳ na fila | 🎟️ PRECOSPECIALML25", tg.enviadas[2][1])
         tg.enviadas.clear()
