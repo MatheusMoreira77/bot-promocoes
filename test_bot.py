@@ -142,10 +142,24 @@ class Testes(unittest.TestCase):
         self.addCleanup(setattr, bot, "ler_canal", original)
         self.db.execute("INSERT INTO sugestoes(origem,msg_id) VALUES('X/7',50)")
         sugestao = {"message_id": 50, "caption": "💡 Micro-ondas\n💵 R$ 659,00"}
-        bot.ler_canal = lambda c: [(6, None, "Outro R$ 1", [], None), (7, None, "Micro-ondas\nDe R$ 659 por R$ 420", [], None)]
-        self.assertIn("R$ 420,00", bot.aceitar_sugestao(self.db, sugestao, "https://meli.la/a"))
+        bot.ler_canal = lambda c: [(6, None, "Outro R$ 1", [], None), (7, None, "Micro-ondas\nDe R$ 659 por R$ 420\nCupom: MELI5L 🎟️", [], None)]
+        self.assertIn("R$ 420,00 | cupom MELI5L", bot.aceitar_sugestao(self.db, sugestao, "https://meli.la/a"))
         bot.ler_canal = lambda c: []  # canal fora do ar: fica o preço da mensagem
         self.assertIn("R$ 659,00", bot.aceitar_sugestao(self.db, sugestao, "https://meli.la/b"))
+
+    def test_cupom_nos_formatos_dos_canais(self):
+        for texto, cupom in (
+                ("Use o Cupom: MELI5L 🎟️", "MELI5L"), ("Cupom: MELI5L 🎟️ + Selecione Pix", "MELI5L"),
+                ("R$ 727 com cupom:\nMELI3E\n", "MELI3E"), ("cupom:\nPEGUEIJA ou MELISUPERCLUB", "PEGUEIJA"),
+                ("R$ 159 com cupom: BUDS30 no app", "BUDS30"), ("🎟️ Cupom: GAMER10", "GAMER10"),
+                ("Cupom: BDBR1\nRESGATE O CUPOM DE R$30 OFF", "BDBR1"),
+                ("com cupom:\nRESGATE O CUPOM DE R$ 100 OFF", bot.RESGATE),
+                ("🎟️ Resgate todos os cupons desta página:", bot.RESGATE), ("Resgate cupom no anuncio", bot.RESGATE),
+                ("Cupom: 1091 moedas no APP", ""), ("Mouse R$ 50", "")):
+            self.assertEqual(bot.ler_cupom(texto), cupom, texto)
+        self.assertIn("🎟 Cupom: " + bot.RESGATE, bot.formatar("Mouse", "R$ 50", bot.RESGATE, "https://a.com"))
+        for aviso in ("Cupom Shopee", "Novo Cupom Mercado Livre", "NOVOS CUPONS DE DESCONTO", "Cupons ML"):
+            self.assertTrue(bot.AVISO_CUPOM_RE.match(aviso))
 
     def test_intervalo_entre_posts(self):
         tg = FalsoTelegram([msg(1, "\n".join(f"https://shope.ee/{i} | Item {i}" for i in range(3)))])
@@ -208,11 +222,11 @@ class Testes(unittest.TestCase):
         self.assertFalse([u for u in abertos if "meli.la" in u or "shopee" in u])  # ML/Shopee nem abre
         self.assertEqual(bot.buscar_fontes(tg, self.db, -100, agora), 0)  # rodada seguinte: nada repetido
 
-        # ML e Shopee viram sugestão (Kabum não); ML antes, com cupom primeiro; "RESGATE" não é cupom
+        # ML e Shopee viram sugestão (Kabum não); ML antes, com cupom primeiro; "RESGATE" não é código
         self.assertEqual(bot.enviar_sugestoes(tg, self.db, 111, agora), 3)
         self.assertIn("LAVA50", tg.enviadas[0][1])
         self.assertIn("Kit Meia", tg.enviadas[1][1])
-        self.assertNotIn("Cupom", tg.enviadas[1][1])
+        self.assertIn(bot.RESGATE, tg.enviadas[1][1])
         self.assertIn("Fone", tg.enviadas[2][1])  # Shopee por último
         self.assertEqual(bot.enviar_sugestoes(tg, self.db, 111, agora), 0)  # não manda 2 vezes
 

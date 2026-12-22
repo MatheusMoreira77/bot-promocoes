@@ -41,8 +41,13 @@ ESGOTOU_RE = re.compile(r"esgot(?:ad|ou)|\bacabou\b(?!\s+de\b)|encerrad|expirou|
 HORAS_FRESCA = 3  # post dos canais mais velho que isso não é pego
 # "De R$ 799 por R$ 496" vale 496
 PRECO_RE = re.compile(r"(?:\bde\b\W*R\$\s*[\d.,]+\W*por\b\W*)?R\$\s*([\d.,]+)", re.I)
-# "Cupom: CODIGO" no fim da linha (ou "... ou OUTRO"); "cupom:\nRESGATE..." não conta
-CUPOM_POST_RE = re.compile(r"(?i:cupom):[ \t]*([A-Z0-9]{4,})[ \t]*(?:$|ou\b|\+)", re.M)
+# "Cupom: CODIGO", na mesma linha ou na de baixo; "852 moedas" e "RESGATE O CUPOM" não são código
+CUPOM_POST_RE = re.compile(r"(?i:cupom):\s*(?!RESGAT|\d+\b|[A-Z]+[ \t]+[A-Z])([A-Z0-9]{4,})\b")
+# cupom sem código: a pessoa precisa clicar em "resgatar" para o preço valer
+RESGATE_RE = re.compile(r"\bresgat\w+\s+(?:\w+\s+){0,3}cupo", re.I)
+RESGATE = "resgate na loja antes de comprar"
+# aviso de cupom da loja, não é produto
+AVISO_CUPOM_RE = re.compile(r"(?:novos?\s+)?cupo(?:m|ns)\b", re.I)
 SEM_TROCA = SUGERIR + ("aliexpress", "magazinevoce", "wa.me")  # não abre esses
 ASIN_RE = re.compile(r"/(?:dp|gp/product)/([A-Z0-9]{10})")
 
@@ -258,7 +263,8 @@ def formatar(titulo, preco, cupom, link):
     elif preco:
         linhas.append("💵 " + html.escape(preco))
     if cupom:
-        linhas.append("🎟 Cupom: <code>" + html.escape(cupom) + "</code>")  # toque copia
+        linhas.append("🎟 Cupom: " + (cupom if cupom == RESGATE
+                                      else "<code>" + html.escape(cupom) + "</code>"))  # toque copia
     linhas.append("🛒 " + html.escape(link))
     return "\n".join(linhas)
 
@@ -304,6 +310,12 @@ def trocar_link(link):
     return None
 
 
+def ler_cupom(texto):
+    """Código do cupom citado no post, RESGATE se for cupom sem código, ou ''."""
+    codigo = CUPOM_POST_RE.search(texto)
+    return codigo[1] if codigo else RESGATE if RESGATE_RE.search(texto) else ""
+
+
 def ler_canal(canal):
     """Últimos ~20 posts de um canal público (página t.me/s/canal): [(id, quando, texto, links, foto)]."""
     _, pagina = baixar(f"https://t.me/s/{canal}")
@@ -343,10 +355,9 @@ def buscar_fontes(tg, db, grupo_id, agora=None):
                 continue  # aviso, propaganda do grupo...
             titulo = re.sub(r"^\W+", "", next((l for l in texto.splitlines() if l.strip()), ""))
             titulo = textwrap.shorten(titulo, MAX_TITULO, placeholder="…")  # sem cortar palavra
-            if titulo.lower().startswith("cupom"):
-                continue  # aviso de cupom da loja, não é produto
-            cupom = CUPOM_POST_RE.search(texto)
-            dados = (titulo, reais(valor(preco[1])), cupom[1] if cupom else "")
+            if AVISO_CUPOM_RE.match(titulo):
+                continue
+            dados = (titulo, reais(valor(preco[1])), ler_cupom(texto))
             link = next(filter(None, map(trocar_link, links)), None)  # 1º link que deu pra trocar
             if link:
                 # mesmo produto em vários canais = mesmo link: entra uma vez só
@@ -424,13 +435,13 @@ def enviar_sugestoes(tg, db, dono_id, agora=None):
 
 def aceitar_sugestao(db, respondida, texto):
     """Você respondeu uma sugestão (💡) com o seu link: entra na fila.
-    Os dados vêm da própria mensagem respondida (o preço é relido no canal de origem). None se não era resposta a uma sugestão."""
+    Os dados vêm da própria mensagem respondida (preço e cupom são relidos no canal de origem). None se não era resposta a uma sugestão."""
     corpo = respondida.get("caption") or respondida.get("text") or ""
     titulo = re.search(r"💡\s*(.+)", corpo)
     if not titulo:
         return None
     preco = re.search(r"💵\s*(.+)", corpo)
-    cupom = re.search(r"Cupom:\s*(\S+)", corpo)
+    cupom = re.search(r"Cupom:\s*(.+)", corpo)
     foto = respondida["photo"][-1]["file_id"] if respondida.get("photo") else None
     origem = db.execute("SELECT origem FROM sugestoes WHERE msg_id=?",
                         (respondida.get("message_id"),)).fetchone()  # para o aviso de esgotado
@@ -439,11 +450,14 @@ def aceitar_sugestao(db, respondida, texto):
     if erro:
         return f"❌ {erro}"
     agora = datetime.now(FUSO)
-    preco, cupom = preco[1].strip() if preco else "", cupom[1] if cupom else ""
-    if origem:  # a sugestão pode ter horas: vale o preço que está no post de origem agora
+    preco, cupom = preco[1].strip() if preco else "", cupom[1].strip() if cupom else ""
+    if origem:  # a sugestão pode ter horas: vale o que está no post de origem agora
         canal, pid = origem[0].split("/")
         for p, _, corpo_origem, *_ in ler_canal(f"{canal}?before={int(pid) + 1}"):
-            atual = PRECO_RE.search(corpo_origem) if p == int(pid) else None
+            if p != int(pid):
+                continue
+            cupom = ler_cupom(corpo_origem) or cupom
+            atual = PRECO_RE.search(corpo_origem)
             if atual and valor(atual[1]):
                 preco = reais(valor(atual[1]))
     cur = db.execute(
