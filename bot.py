@@ -258,7 +258,7 @@ def formatar(titulo, preco, cupom, link):
         linhas.append("💵 " + html.escape(preco))
     if cupom:
         linhas.append("🎟 Cupom: <code>" + html.escape(cupom) + "</code>")  # toque copia
-    linhas += ["🛒 " + html.escape(link), "", "<i>#publi · link de afiliado</i>"]
+    linhas.append("🛒 " + html.escape(link))
     return "\n".join(linhas)
 
 
