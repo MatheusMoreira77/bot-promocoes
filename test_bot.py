@@ -114,6 +114,20 @@ class Testes(unittest.TestCase):
         self.assertLessEqual(len(enorme), 400)
         self.assertTrue(enorme.endswith("palavra…"))  # acima de 400, para em palavra inteira
 
+    def test_catalogo_mostra_o_que_voce_mandou(self):
+        for i, (postado, expira, esgotado, fonte) in enumerate([
+                ("2026-12-21T09:00:00-03:00", None, None, None), (None, None, None, None),
+                (None, "2020-01-01", None, None), (None, None, "1", None), (None, None, None, "Canal")]):
+            self.db.execute("INSERT INTO ofertas(link,titulo,preco,postado,expira,esgotado,fonte)"
+                            " VALUES(?,?,'R$ 10,00',?,?,?,?)", (f"https://a.com/{i}", f"Item {i}", postado, expira, esgotado, fonte))
+        tg = FalsoTelegram([msg(1, "/catalogo"), msg(2, "/fila")])
+        bot.processar_mensagens(tg, self.db, 111)
+        lista = tg.enviadas[0][1]
+        for trecho in ("✅ postada | Item 0", "⏳ na fila | Item 1", "⌛ venceu | Item 2", "🚫 esgotada | Item 3"):
+            self.assertIn(trecho, lista)
+        self.assertNotIn("Item 4", lista)  # veio dos canais, não é sua
+        self.assertIn("2 oferta(s)", tg.enviadas[1][1])  # Item 1 e Item 4; esgotada e vencida não contam
+
     def test_intervalo_entre_posts(self):
         tg = FalsoTelegram([msg(1, "\n".join(f"https://shope.ee/{i} | Item {i}" for i in range(3)))])
         bot.processar_mensagens(tg, self.db, 111)

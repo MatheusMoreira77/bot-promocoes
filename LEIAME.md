@@ -66,7 +66,7 @@ Pode mandar com foto (a oferta vai na legenda).
   Cupom vale só no dia; o mesmo produto não volta antes de 3 dias.
 - Preço mudou? Mande o `/add` do produto de novo com o preço novo.
 
-Comandos: `/fila`, `/catalogo` e `/ajuda`.
+Comandos: `/fila` (quantas faltam sair), `/catalogo` (produtos do `/add` e a situação das últimas 15 que você mandou) e `/ajuda`.
 
 **Ofertas automáticas dos canais:** a cada rodada o bot lê os canais públicos da lista `FONTES`
 (no começo do `bot.py`) e pega as ofertas das últimas 3h:

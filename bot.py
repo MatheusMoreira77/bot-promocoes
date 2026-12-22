@@ -477,13 +477,21 @@ def processar_mensagens(tg, db, dono_id):
         elif texto.startswith(("/start", "/ajuda")):
             resposta = AJUDA
         elif texto.startswith("/fila"):
-            n = db.execute("SELECT COUNT(*) FROM ofertas WHERE postado IS NULL AND"
+            n = db.execute("SELECT COUNT(*) FROM ofertas WHERE postado IS NULL AND esgotado IS NULL AND"
                            " (expira IS NULL OR expira >= ?)",
                            (datetime.now(FUSO).date().isoformat(),)).fetchone()[0]
             resposta = f"Na fila: {n} oferta(s)."
         elif texto.startswith("/catalogo"):
             itens = db.execute("SELECT marca,titulo,preco FROM catalogo ORDER BY marca").fetchall()
-            resposta = "\n".join(f"• {m_} | {t[:40]} | {reais(p)}" for m_, t, p in itens) or "Catálogo vazio."
+            resposta = "📚 Catálogo (/add):\n" + (
+                "\n".join(f"• {m_} | {t[:40]} | {reais(p)}" for m_, t, p in itens) or "vazio")
+            suas = db.execute(  # links avulsos e respostas às sugestões, mais novos antes
+                "SELECT CASE WHEN esgotado IS NOT NULL THEN '🚫 esgotada' WHEN postado IS NOT NULL THEN '✅ postada'"
+                " WHEN expira < ? THEN '⌛ venceu' ELSE '⏳ na fila' END, titulo, preco"
+                " FROM ofertas WHERE fonte IS NULL ORDER BY id DESC LIMIT 15",
+                (datetime.now(FUSO).date().isoformat(),)).fetchall()
+            resposta += "\n\n📨 Últimas que você mandou:\n" + (
+                "\n".join(f"{s} | {t[:40]} | {p}" for s, t, p in suas) or "nenhuma")
         elif texto.startswith("/add"):
             resposta = adicionar_catalogo(db, texto[4:], foto)
         elif CUPOM_RE.search(texto):
