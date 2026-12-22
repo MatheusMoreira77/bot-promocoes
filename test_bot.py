@@ -185,6 +185,27 @@ class Testes(unittest.TestCase):
         bot.marcar_esgotado(tg, self.db, -100, "Y/1", "Cupom OFF20 Esgotado!")
         self.assertEqual(self.db.execute("SELECT msg_id FROM sugestoes WHERE origem='X/9'").fetchone()[0], 0)
 
+    def test_mensagem_de_cupons_vira_post(self):
+        texto = ("Tem gente fazendo compras. E mais dois cupons! 🎁\n\n"
+                 "🎟️ PRECOSPECIALML25 👉 25% OFF\nCompra mínima: R$1 | Desconto máx: R$500\n"
+                 "Válido até 06.01, em produtos elegíveis.\n🔗 https://bit.ly/4tUK3xP\n\n"
+                 "🎟️ OFERTAMELI30 👉 30% OFF\nCompra mínima: R$1 | Desconto máx: R$500\n"
+                 "Válido até 07.01, em produtos elegíveis.\n🔗 https://bit.ly/4DgqYKK")
+        tg = FalsoTelegram([msg(1, texto), msg(2, texto), msg(3, "/catalogo")])
+        bot.processar_mensagens(tg, self.db, 111)
+        self.assertIn("Post com 2 cupom(ns)", tg.enviadas[0][1])
+        self.assertIn("já mandou", tg.enviadas[1][1])
+        self.assertIn("⏳ na fila | 🎟️ PRECOSPECIALML25", tg.enviadas[2][1])
+        tg.enviadas.clear()
+        self.assertEqual(bot.postar(tg, self.db, -100, 5, range(24), datetime.now(bot.FUSO), pausa=0), 1)
+        self.assertEqual(tg.enviadas[0][1], (
+            "🚨 <b>CUPONS MERCADO LIVRE</b>\n\n"
+            "🎟️ <code>PRECOSPECIALML25</code> 👉 25% OFF\nCompra mínima: R$1 | Desconto máx: R$500\n"
+            "Válido até 06.01, em produtos elegíveis.\n\n"
+            "🎟️ <code>OFERTAMELI30</code> 👉 30% OFF\nCompra mínima: R$1 | Desconto máx: R$500\n"
+            "Válido até 07.01, em produtos elegíveis."))
+        self.assertEqual(bot.CUPOM_RE.search("ABC10 👉 10% OFF\nCompra mínima: R$99")[4], "99")
+
     def test_intervalo_entre_posts(self):
         tg = FalsoTelegram([msg(1, "\n".join(f"https://shope.ee/{i} | Item {i}" for i in range(3)))])
         bot.processar_mensagens(tg, self.db, 111)
@@ -341,6 +362,7 @@ class Testes(unittest.TestCase):
         self.assertIn("✅ KERASTASE20 → 1", resumo)
         self.assertIn("⚠️ REDKENMELI", resumo)
         self.assertIn("⚠️ MATRIXMELI", resumo)
+        self.db.execute("DELETE FROM ofertas WHERE link LIKE 'cupons:%'")  # o post dos cupons tem teste próprio
         oferta = self.db.execute("SELECT link,preco,cupom,foto FROM ofertas").fetchall()
         self.assertEqual(oferta, [("https://meli.la/k1",
                                    "de R$ 289,90 por R$ 249,90 com cupom (-14%)", "KERASTASE20", "grande")])

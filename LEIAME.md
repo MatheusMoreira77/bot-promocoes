@@ -62,7 +62,8 @@ Pode mandar com foto (a oferta vai na legenda).
 **Catálogo + cupons do dia (Mercado Livre):**
 - Uma vez por produto (pode ser com foto): `/add link | título | marca | preço | preço de`
 - Todo dia: encaminhe ao bot a mensagem de cupons (`🎟️ CODIGO 👉 R$20 OFF` / `Compra mín.: R$229`).
-  O bot liga cada cupom aos produtos cuja marca aparece no código, calcula o preço e põe na fila.
+  O bot põe na fila um post só com os cupons e as regras (sem os links).
+  Ele também liga cada cupom aos produtos cuja marca aparece no código, calcula o preço e põe na fila.
   Cupom vale só no dia; o mesmo produto não volta antes de 3 dias.
 - Preço mudou? Mande o `/add` do produto de novo com o preço novo.
 

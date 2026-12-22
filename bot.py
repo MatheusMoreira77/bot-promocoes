@@ -60,7 +60,7 @@ AJUDA = (
     "/add link | título | marca | preço | preço de (opcional)\n"
     "Ex: /add https://meli.la/xxx | Kérastase Elixir 100ml | Kerastase | 269,90 | 289,90\n\n"
     "3) Cupons do dia: encaminhe a mensagem de cupons (🎟️ CODIGO 👉 R$20 OFF).\n"
-    "O bot aplica nos produtos da mesma marca e põe na fila.\n\n"
+    "O bot posta os cupons com as regras (sem os links) e aplica nos produtos do /add da mesma marca.\n\n"
     "4) Sugestões (ML/Shopee) que o bot te manda: toque em Responder e cole o SEU link.\n"
     "Se o preço mudou, mande link e preço. Ex: https://meli.la/xxx 540\n\n"
     "Comandos: /fila, /catalogo, /ajuda"
@@ -77,7 +77,7 @@ DIAS_SEM_REPETIR = 3  # o mesmo produto não volta ao canal antes disso
 # "🎟️ CODIGO 👉 R$20 OFF" ou "15% OFF", com "Compra mín.: R$229" opcional logo depois
 CUPOM_RE = re.compile(
     r"([A-Z0-9]{3,})\s*👉\s*(?:R\$\s*([\d.,]+)|(\d+)\s*%)\s*OFF"
-    r"(?:\s*Compra\s+m[ií]n\.?:?\s*R\$\s*([\d.,]+))?", re.I)
+    r"(?:\s*Compra\s+m[ií]n(?:ima|\.)?:?\s*R\$\s*([\d.,]+))?", re.I)
 
 
 def carregar_env(caminho=".env"):
@@ -235,6 +235,24 @@ def aplicar_cupons(db, texto, agora=None):
     return "\n".join(linhas)
 
 
+def enfileirar_cupons(db, texto):
+    """Mensagem de cupons -> um post só com código, desconto e regras (sem links nem a introdução)."""
+    linhas, codigos = [], []
+    for linha in map(str.strip, texto.splitlines()):
+        if CUPOM_RE.search(linha):
+            codigos.append(CUPOM_RE.search(linha)[1].upper())
+            linhas += [""] * bool(linhas) + [linha]
+        elif codigos and linha and "http" not in linha:
+            linhas.append(linha)
+    agora = datetime.now(FUSO)
+    cur = db.execute(  # o "link" só identifica: a mesma mensagem não entra duas vezes no dia
+        "INSERT OR IGNORE INTO ofertas(link,titulo,preco,cupom,criado) VALUES(?,?,'','',?)",
+        (f"cupons:{agora.date()}:{','.join(codigos)}", "\n".join(linhas), agora.isoformat(timespec="seconds")))
+    db.commit()
+    return f"✅ Post com {len(codigos)} cupom(ns) na fila do canal" if cur.rowcount \
+        else "⚠️ Você já mandou esses cupons hoje"
+
+
 def interpretar(linha):
     """'link | título | preço | cupom' -> (dados, None) ou (None, erro)."""
     partes = [p.strip() for p in linha.split("|")]
@@ -255,6 +273,9 @@ def interpretar(linha):
 
 def formatar(titulo, preco, cupom, link):
     """Texto final da oferta (HTML do Telegram)."""
+    if link.startswith("cupons:"):  # veio de enfileirar_cupons
+        return "🚨 <b>CUPONS MERCADO LIVRE</b>\n\n" + re.sub(
+            r"([A-Z0-9]{3,})(\s*👉)", r"<code>\1</code>\2", html.escape(titulo))  # toque copia
     abertura = ABERTURAS[sum(map(ord, titulo)) % len(ABERTURAS)]
     linhas = [abertura + " <b>" + html.escape(titulo) + "</b>", ""]
     de_por = DE_POR_RE.search(preco or "")
@@ -543,11 +564,11 @@ def processar_mensagens(tg, db, dono_id):
                 " FROM ofertas WHERE fonte IS NULL ORDER BY id DESC LIMIT 15",
                 (datetime.now(FUSO).date().isoformat(),)).fetchall()
             resposta += "\n\n📨 Últimas que você mandou:\n" + (
-                "\n".join(f"{s} | {t[:40]} | {p}" for s, t, p in suas) or "nenhuma")
+                "\n".join(f"{s} | {t.splitlines()[0][:40]} | {p}" for s, t, p in suas) or "nenhuma")
         elif texto.startswith("/add"):
             resposta = adicionar_catalogo(db, texto[4:], foto)
         elif CUPOM_RE.search(texto):
-            resposta = aplicar_cupons(db, texto)
+            resposta = enfileirar_cupons(db, texto) + "\n\nProdutos do /add:\n" + aplicar_cupons(db, texto)
         elif re.fullmatch(r"https://\S+", texto):  # só um link: faltou dizer de qual produto é
             resposta = ("Recebi só o link, então não sei de qual produto é. 🙂\n\n"
                         "Se for de uma sugestão 💡: arraste a sugestão pra esquerda (ou segure e toque "
