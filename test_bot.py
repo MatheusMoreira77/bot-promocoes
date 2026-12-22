@@ -198,11 +198,12 @@ class Testes(unittest.TestCase):
         self.assertFalse([u for u in abertos if "meli.la" in u or "shopee" in u])  # ML/Shopee nem abre
         self.assertEqual(bot.buscar_fontes(tg, self.db, -100, agora), 0)  # rodada seguinte: nada repetido
 
-        # ML vira sugestão (Shopee e Kabum não); com cupom vem primeiro; "RESGATE" não é cupom
-        self.assertEqual(bot.enviar_sugestoes(tg, self.db, 111, agora), 2)
+        # ML e Shopee viram sugestão (Kabum não); ML antes, com cupom primeiro; "RESGATE" não é cupom
+        self.assertEqual(bot.enviar_sugestoes(tg, self.db, 111, agora), 3)
         self.assertIn("LAVA50", tg.enviadas[0][1])
         self.assertIn("Kit Meia", tg.enviadas[1][1])
         self.assertNotIn("Cupom", tg.enviadas[1][1])
+        self.assertIn("Fone", tg.enviadas[2][1])  # Shopee por último
         self.assertEqual(bot.enviar_sugestoes(tg, self.db, 111, agora), 0)  # não manda 2 vezes
 
         # você responde a sugestão com o seu link -> entra na fila como sua (sai primeiro)

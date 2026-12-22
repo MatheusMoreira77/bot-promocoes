@@ -33,9 +33,9 @@ HOSTS_OK = (
 # Canais públicos de onde o bot pega ofertas sozinho, trocando o link pelo nosso
 FONTES = ("Fraguas84Oficial", "PoisonPromos", "HardTecPromocoes")
 AMAZON_TAG = "m77tech-20"
-# ML não dá pra trocar sozinho: vira sugestão no seu privado (você responde com o seu link)
-SUGERIR = ("meli.la", "mercadolivre")
-MAX_SUGESTOES = 5  # por hora
+# ML e Shopee não dá pra trocar sozinho: viram sugestão no seu privado (você responde com o seu link)
+SUGERIR = ("meli.la", "mercadolivre", "shopee", "shope.ee")
+MAX_SUGESTOES = 10  # por hora
 # "ACABOU DE CAIR", "esgota rápido" e "encerra hoje" são chamadas de oferta, não aviso de fim
 ESGOTOU_RE = re.compile(r"esgot(?:ad|ou)|\bacabou\b(?!\s+de\b)|encerrad|expirou|sem estoque", re.I)
 HORAS_FRESCA = 3  # post dos canais mais velho que isso não é pego
@@ -43,7 +43,7 @@ HORAS_FRESCA = 3  # post dos canais mais velho que isso não é pego
 PRECO_RE = re.compile(r"(?:\bde\b\W*R\$\s*[\d.,]+\W*por\b\W*)?R\$\s*([\d.,]+)", re.I)
 # "Cupom: CODIGO" no fim da linha (ou "... ou OUTRO"); "cupom:\nRESGATE..." não conta
 CUPOM_POST_RE = re.compile(r"(?i:cupom):[ \t]*([A-Z0-9]{4,})[ \t]*(?:$|ou\b|\+)", re.M)
-SEM_TROCA = SUGERIR + ("shopee", "shope.ee", "aliexpress", "magazinevoce", "wa.me")  # não abre esses
+SEM_TROCA = SUGERIR + ("aliexpress", "magazinevoce", "wa.me")  # não abre esses
 ASIN_RE = re.compile(r"/(?:dp|gp/product)/([A-Z0-9]{10})")
 
 AJUDA = (
@@ -55,7 +55,7 @@ AJUDA = (
     "Ex: /add https://meli.la/xxx | Kérastase Elixir 100ml | Kerastase | 269,90 | 289,90\n\n"
     "3) Cupons do dia: encaminhe a mensagem de cupons (🎟️ CODIGO 👉 R$20 OFF).\n"
     "O bot aplica nos produtos da mesma marca e põe na fila.\n\n"
-    "4) Sugestões (Mercado Livre) que o bot te manda: toque em Responder e cole o SEU link.\n\n"
+    "4) Sugestões (ML/Shopee) que o bot te manda: toque em Responder e cole o SEU link.\n\n"
     "Comandos: /fila, /catalogo, /ajuda"
 )
 
@@ -323,7 +323,7 @@ def ler_canal(canal):
 
 
 def buscar_fontes(tg, db, grupo_id, agora=None):
-    """Lê os canais FONTES: Amazon vai pra fila com o nosso link, ML vira sugestão,
+    """Lê os canais FONTES: Amazon vai pra fila com o nosso link, ML/Shopee vira sugestão,
     e post marcado como esgotado (ou cupom que acabou) é marcado no nosso canal também."""
     agora = agora or datetime.now(FUSO)
     limite = (agora - timedelta(days=DIAS_SEM_REPETIR)).isoformat(timespec="seconds")
@@ -401,11 +401,11 @@ def marcar_esgotado(tg, db, grupo_id, origem, texto):
 
 
 def enviar_sugestoes(tg, db, dono_id, agora=None):
-    """Manda pro seu privado as ofertas do ML de hoje (com cupom primeiro)."""
+    """Manda pro seu privado as ofertas de hoje: ML primeiro, depois Shopee (com cupom antes)."""
     agora = agora or datetime.now(FUSO)
     pendentes = db.execute(
         "SELECT origem,titulo,preco,cupom,link,foto FROM sugestoes WHERE msg_id IS NULL AND criado=?"
-        " ORDER BY cupom='', rowid DESC LIMIT ?", (agora.date().isoformat(), MAX_SUGESTOES)).fetchall()
+        " ORDER BY link LIKE '%shope%', cupom='', rowid DESC LIMIT ?", (agora.date().isoformat(), MAX_SUGESTOES)).fetchall()
     for origem, titulo, preco, cupom, link, foto in pendentes:
         texto = (f"💡 <b>{html.escape(titulo)}</b>\n💵 {preco}\n"
                  + (f"🎟 Cupom: <code>{html.escape(cupom)}</code>\n" if cupom else "")
@@ -594,8 +594,8 @@ def main():
     except (KeyError, ValueError):
         sys.exit("Faltam DONO_ID e GRUPO_ID (rode: python bot.py --descobrir).")
     max_posts = int(os.environ.get("MAX_POR_RODADA", 1))
-    # rodada a cada 10 min = 1 post por rodada; 8 dá folga porque a rodada varia alguns segundos
-    intervalo = int(os.environ.get("INTERVALO_MIN", 8))
+    # 1 post a cada 10 min, mesmo com rodadas de 2 em 2 min; 9 dá folga porque a rodada varia alguns segundos
+    intervalo = int(os.environ.get("INTERVALO_MIN", 9))
     horas = {int(h) for h in os.environ.get("HORARIOS", "8,9,10,11,12,13,14,15,16,17,18,19,20,21,22").split(",")}
     db = abrir_db()
     processar_mensagens(tg, db, dono)

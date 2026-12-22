@@ -71,12 +71,12 @@ Comandos: `/fila` (quantas faltam sair), `/catalogo` (produtos do `/add` e a sit
 **Ofertas automáticas dos canais:** a cada rodada o bot lê os canais públicos da lista `FONTES`
 (no começo do `bot.py`) e pega as ofertas das últimas 3h:
 - **Amazon:** troca o link pelo seu código (`AMAZON_TAG`) e põe na fila sozinho.
-- **Mercado Livre:** de hora em hora (7h às 21h) o bot te manda até 5 sugestões
-  no privado (com cupom primeiro). Toque em **Responder** na sugestão e cole o SEU link: entra na fila.
+- **Mercado Livre e Shopee:** de hora em hora (7h às 21h) o bot te manda até 10 sugestões
+  no privado (ML primeiro, depois Shopee; com cupom antes). Toque em **Responder** na sugestão e cole o SEU link: entra na fila.
 - **Esgotado:** se o canal de origem marcar o post como esgotado, ou avisar que o cupom acabou,
   o bot edita o seu post com 🚫 ESGOTADO e tira da fila o que ainda não saiu.
 
-Sai 1 post a cada 10 min, das 8h às 22h59, enquanto houver oferta na fila. Ofertas da Shopee dos canais são ignoradas.
+Sai 1 post a cada 10 min, das 8h às 22h59, enquanto houver oferta na fila.
 As ofertas que você manda (e as sugestões que você aceita) saem antes das automáticas.
 
 ## Limitações para saber
