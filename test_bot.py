@@ -137,6 +137,16 @@ class Testes(unittest.TestCase):
         for texto in ("Cupom MELI5L Esgotado!", "❌ ESGOTADA", "esgotou", "cupom X acabou"):
             self.assertIsNotNone(bot.ESGOTOU_RE.search(texto))
 
+    def test_resposta_usa_o_preco_atual_da_origem(self):
+        original = bot.ler_canal
+        self.addCleanup(setattr, bot, "ler_canal", original)
+        self.db.execute("INSERT INTO sugestoes(origem,msg_id) VALUES('X/7',50)")
+        sugestao = {"message_id": 50, "caption": "💡 Micro-ondas\n💵 R$ 659,00"}
+        bot.ler_canal = lambda c: [(6, None, "Outro R$ 1", [], None), (7, None, "Micro-ondas\nDe R$ 659 por R$ 420", [], None)]
+        self.assertIn("R$ 420,00", bot.aceitar_sugestao(self.db, sugestao, "https://meli.la/a"))
+        bot.ler_canal = lambda c: []  # canal fora do ar: fica o preço da mensagem
+        self.assertIn("R$ 659,00", bot.aceitar_sugestao(self.db, sugestao, "https://meli.la/b"))
+
     def test_intervalo_entre_posts(self):
         tg = FalsoTelegram([msg(1, "\n".join(f"https://shope.ee/{i} | Item {i}" for i in range(3)))])
         bot.processar_mensagens(tg, self.db, 111)

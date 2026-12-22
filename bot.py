@@ -424,7 +424,7 @@ def enviar_sugestoes(tg, db, dono_id, agora=None):
 
 def aceitar_sugestao(db, respondida, texto):
     """Você respondeu uma sugestão (💡) com o seu link: entra na fila.
-    Os dados vêm da própria mensagem respondida. None se não era resposta a uma sugestão."""
+    Os dados vêm da própria mensagem respondida (o preço é relido no canal de origem). None se não era resposta a uma sugestão."""
     corpo = respondida.get("caption") or respondida.get("text") or ""
     titulo = re.search(r"💡\s*(.+)", corpo)
     if not titulo:
@@ -440,6 +440,12 @@ def aceitar_sugestao(db, respondida, texto):
         return f"❌ {erro}"
     agora = datetime.now(FUSO)
     preco, cupom = preco[1].strip() if preco else "", cupom[1] if cupom else ""
+    if origem:  # a sugestão pode ter horas: vale o preço que está no post de origem agora
+        canal, pid = origem[0].split("/")
+        for p, _, corpo_origem, *_ in ler_canal(f"{canal}?before={int(pid) + 1}"):
+            atual = PRECO_RE.search(corpo_origem) if p == int(pid) else None
+            if atual and valor(atual[1]):
+                preco = reais(valor(atual[1]))
     cur = db.execute(
         "INSERT OR IGNORE INTO ofertas(link,titulo,preco,cupom,criado,foto,expira,origem)"
         " VALUES(?,?,?,?,?,?,?,?)",  # sem "fonte": é sua, sai antes das automáticas
