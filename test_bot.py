@@ -135,9 +135,11 @@ class Testes(unittest.TestCase):
                      '<a href="https://meli.la/meia">x</a>'),
             13: post(13, "2026-12-21T16:50:00+00:00",
                      'ACABOU DE CAIR! Lava Louças<br/>R&#036; 1655,08<br/>🎟 Cupom: LAVA50<br/>'
-                     '<a href="https://s.shopee.com.br/x">x</a>'),
+                     '<a href="https://meli.la/lava">x</a>'),
             14: post(14, "2026-12-21T16:55:00+00:00",
                      'Kabum<br/>R&#036; 999<br/><a href="https://aoferta.net/kabum">x</a>'),
+            15: post(15, "2026-12-21T16:56:00+00:00",
+                     'Fone<br/>R&#036; 50<br/><a href="https://s.shopee.com.br/x">x</a>'),
         }
         pagina = {"html": "".join(posts.values())}
         web = {"https://amzn.to/mouse": ("https://www.amazon.com.br/dp/B087CT8PWY?tag=outro-20", ""),
@@ -159,14 +161,14 @@ class Testes(unittest.TestCase):
         self.assertFalse([u for u in abertos if "meli.la" in u or "shopee" in u])  # ML/Shopee nem abre
         self.assertEqual(bot.buscar_fontes(tg, self.db, -100, agora), 0)  # rodada seguinte: nada repetido
 
-        # ML e Shopee viram sugestão (Kabum não); com cupom vem primeiro; "RESGATE" não é cupom
+        # ML vira sugestão (Shopee e Kabum não); com cupom vem primeiro; "RESGATE" não é cupom
         self.assertEqual(bot.enviar_sugestoes(tg, self.db, 111, agora), 2)
         self.assertIn("LAVA50", tg.enviadas[0][1])
         self.assertIn("Kit Meia", tg.enviadas[1][1])
         self.assertNotIn("Cupom", tg.enviadas[1][1])
         self.assertEqual(bot.enviar_sugestoes(tg, self.db, 111, agora), 0)  # não manda 2 vezes
 
-        # você responde a sugestão da Shopee com o seu link -> entra na fila como sua (sai primeiro)
+        # você responde a sugestão com o seu link -> entra na fila como sua (sai primeiro)
         self.db.execute("UPDATE sugestoes SET msg_id=500 WHERE origem LIKE '%/13'")
         sugestao = {"message_id": 500, "photo": [{"file_id": "p"}, {"file_id": "fotoG"}],  # como o Telegram manda
                     "caption": "💡 Lava Louças\n💵 R$ 1.655,08\n🎟 Cupom: LAVA50\n🔗 https://s.shopee.com.br/x\n\n↩️ Responda"}
@@ -203,6 +205,19 @@ class Testes(unittest.TestCase):
         pagina["html"] += post(20, "2026-12-21T17:00:00+00:00", "Cupom GAMER10 acabou, galera")
         bot.buscar_fontes(tg2, self.db, -100, agora)
         self.assertEqual(bot.postar(FalsoTelegram(), self.db, -100, 5, range(24), agora, pausa=0), 0)
+
+    def test_oferta_vencida_na_fila_volta(self):
+        agora = datetime(2026, 12, 22, 12, 0, tzinfo=bot.FUSO)
+        originais = bot.ler_canal, bot.FONTES
+        self.addCleanup(lambda: (setattr(bot, "ler_canal", originais[0]), setattr(bot, "FONTES", originais[1])))
+        bot.FONTES = ("X",)
+        link = "https://www.amazon.com.br/dp/B0FPGF9J2J"
+        bot.ler_canal = lambda c: [(1, agora, "PS5\nR$ 3000", [link], None)]
+        self.db.execute("INSERT INTO ofertas(link,titulo,expira,fonte) VALUES(?,'PS5 ontem','2026-12-21','X')",
+                        (f"{link}?tag={bot.AMAZON_TAG}",))
+        self.assertEqual(bot.buscar_fontes(FalsoTelegram(), self.db, -100, agora), 1)
+        bot.ler_canal = lambda c: [(2, agora, "PS5 de novo\nR$ 3100", [link], None)]
+        self.assertEqual(bot.buscar_fontes(FalsoTelegram(), self.db, -100, agora), 0)  # já na fila hoje
 
     def test_suas_ofertas_antes_das_dos_canais(self):
         self.db.execute("INSERT INTO ofertas(link,titulo,fonte) VALUES('https://a.com/1','Canal velho','X')")

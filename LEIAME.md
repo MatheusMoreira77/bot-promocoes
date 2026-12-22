@@ -52,7 +52,7 @@ e rode `python bot.py`. O bot responde "✅ 1 oferta na fila" e posta no grupo.
 3. No repositório: Settings → Secrets and variables → Actions → New repository secret.
    Crie 3 secrets: `BOT_TOKEN`, `DONO_ID`, `GRUPO_ID` (mesmos valores do `.env`).
 4. Aba **Actions** → "bot-promocoes" → **Run workflow** para rodar a primeira vez.
-5. Depois disso ele roda sozinho a cada ~15 min. A fila fica salva na branch `data`.
+5. Depois disso ele roda sozinho a cada ~10 min. A fila fica salva na branch `data`.
 
 ## Como usar no dia a dia
 Mande ofertas ao bot no privado (do celular), uma por linha:
@@ -71,15 +71,16 @@ Comandos: `/fila`, `/catalogo` e `/ajuda`.
 **Ofertas automáticas dos canais:** a cada rodada o bot lê os canais públicos da lista `FONTES`
 (no começo do `bot.py`) e pega as ofertas das últimas 3h:
 - **Amazon:** troca o link pelo seu código (`AMAZON_TAG`) e põe na fila sozinho.
-- **Mercado Livre e Shopee:** 1h antes de cada horário (8h, 11h, 14h, 16h) o bot te manda até 5 sugestões
+- **Mercado Livre:** de hora em hora (7h às 21h) o bot te manda até 5 sugestões
   no privado (com cupom primeiro). Toque em **Responder** na sugestão e cole o SEU link: entra na fila.
 - **Esgotado:** se o canal de origem marcar o post como esgotado, ou avisar que o cupom acabou,
   o bot edita o seu post com 🚫 ESGOTADO e tira da fila o que ainda não saiu.
 
+Sai 1 post a cada 10 min, das 8h às 22h59, enquanto houver oferta na fila. Ofertas da Shopee dos canais são ignoradas.
 As ofertas que você manda (e as sugestões que você aceita) saem antes das automáticas.
 
 ## Limitações para saber
-- O GitHub pode atrasar a rodada de 15 min em alguns minutos, então as respostas do bot não são instantâneas.
+- O GitHub pode atrasar a rodada de 10 min em alguns minutos, então as respostas do bot não são instantâneas.
 - Se o repositório ficar muito tempo parado, o GitHub pode pausar o agendamento.
   Se isso acontecer, é só reativar na aba Actions.
 - A parte da nuvem (GitHub Actions) eu não consegui testar daqui. Se a primeira execução der erro,
