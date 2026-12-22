@@ -18,6 +18,7 @@ import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
 DB = "estado.db"
@@ -60,7 +61,8 @@ AJUDA = (
     "Ex: /add https://meli.la/xxx | Kérastase Elixir 100ml | Kerastase | 269,90 | 289,90\n\n"
     "3) Cupons do dia: encaminhe a mensagem de cupons (🎟️ CODIGO 👉 R$20 OFF).\n"
     "O bot aplica nos produtos da mesma marca e põe na fila.\n\n"
-    "4) Sugestões (ML/Shopee) que o bot te manda: toque em Responder e cole o SEU link.\n\n"
+    "4) Sugestões (ML/Shopee) que o bot te manda: toque em Responder e cole o SEU link.\n"
+    "Se o preço mudou, mande link e preço. Ex: https://meli.la/xxx 540\n\n"
     "Comandos: /fila, /catalogo, /ajuda"
 )
 
@@ -334,6 +336,23 @@ def ler_canal(canal):
     return posts
 
 
+def reler(origem, preco, cupom):
+    """(preço, cupom) que estão agora no post de origem; se não der pra ler, os que já tínhamos."""
+    canal, pid = origem.split("/")
+    for p, _, texto, *_ in ler_canal(f"{canal}?before={int(pid) + 1}"):
+        atual = PRECO_RE.search(texto) if p == int(pid) else None
+        if atual and valor(atual[1]):
+            return reais(valor(atual[1])), ler_cupom(texto)
+    return preco, cupom
+
+
+def cupom_acabou(db, cupom):
+    """Algum canal avisou hoje que esse código acabou? (o preço com ele não vale mais)"""
+    return cupom not in ("", RESGATE) and db.execute(
+        "SELECT 1 FROM ofertas WHERE cupom=? AND esgotado IS NOT NULL AND expira=?",
+        (cupom, datetime.now(FUSO).date().isoformat())).fetchone() is not None
+
+
 def buscar_fontes(tg, db, grupo_id, agora=None):
     """Lê os canais FONTES: Amazon vai pra fila com o nosso link, ML/Shopee vira sugestão,
     e post marcado como esgotado (ou cupom que acabou) é marcado no nosso canal também."""
@@ -408,6 +427,9 @@ def marcar_esgotado(tg, db, grupo_id, origem, texto):
                 except RuntimeError as e:
                     print(f"Não consegui marcar esgotado: {e}")
         db.execute("UPDATE ofertas SET esgotado=1 WHERE id=?", (oid,))
+    db.execute("UPDATE sugestoes SET msg_id=0 WHERE msg_id IS NULL AND"  # 0 = não sugerir mais
+               " (origem=? OR (cupom<>'' AND cupom IN (SELECT value FROM json_each(?))))",
+               (origem, json.dumps(sorted(codigos))))
     db.commit()
 
 
@@ -417,7 +439,14 @@ def enviar_sugestoes(tg, db, dono_id, agora=None):
     pendentes = db.execute(
         "SELECT origem,titulo,preco,cupom,link,foto FROM sugestoes WHERE msg_id IS NULL AND criado=?"
         " ORDER BY link LIKE '%shope%', cupom='', rowid DESC LIMIT ?", (agora.date().isoformat(), MAX_SUGESTOES)).fetchall()
-    for origem, titulo, preco, cupom, link, foto in pendentes:
+    with ThreadPoolExecutor(5) as ex:  # a sugestão pode ter horas: mostra o preço de agora
+        atuais = list(ex.map(lambda s: reler(s[0], s[2], s[3]), pendentes))
+    enviadas = 0
+    for (origem, titulo, _, _, link, foto), (preco, cupom) in zip(pendentes, atuais):
+        if cupom_acabou(db, cupom):
+            db.execute("UPDATE sugestoes SET msg_id=0 WHERE origem=?", (origem,))
+            db.commit()
+            continue
         texto = (f"💡 <b>{html.escape(titulo)}</b>\n💵 {preco}\n"
                  + (f"🎟 Cupom: <code>{html.escape(cupom)}</code>\n" if cupom else "")
                  + f"🔗 {html.escape(link)}\n\n↩️ <i>Responda esta mensagem com o SEU link</i>")
@@ -430,7 +459,8 @@ def enviar_sugestoes(tg, db, dono_id, agora=None):
             r = tg.chamar("sendMessage", chat_id=dono_id, text=texto, parse_mode="HTML")
         db.execute("UPDATE sugestoes SET msg_id=? WHERE origem=?", (r.get("message_id", 0), origem))
         db.commit()
-    return len(pendentes)
+        enviadas += 1
+    return enviadas
 
 
 def aceitar_sugestao(db, respondida, texto):
@@ -451,15 +481,16 @@ def aceitar_sugestao(db, respondida, texto):
         return f"❌ {erro}"
     agora = datetime.now(FUSO)
     preco, cupom = preco[1].strip() if preco else "", cupom[1].strip() if cupom else ""
-    if origem:  # a sugestão pode ter horas: vale o que está no post de origem agora
-        canal, pid = origem[0].split("/")
-        for p, _, corpo_origem, *_ in ler_canal(f"{canal}?before={int(pid) + 1}"):
-            if p != int(pid):
-                continue
-            cupom = ler_cupom(corpo_origem) or cupom
-            atual = PRECO_RE.search(corpo_origem)
-            if atual and valor(atual[1]):
-                preco = reais(valor(atual[1]))
+    seu_preco = re.search(r"\d[\d.,]*", texto.replace(link[0], ""))  # "link 540": você conferiu na loja
+    if seu_preco and valor(seu_preco[0]):
+        preco, cupom = reais(valor(seu_preco[0])), ""
+    else:
+        if origem:  # a sugestão pode ter horas: vale o que está no post de origem agora
+            preco, cupom = reler(origem[0], preco, cupom)
+        if cupom_acabou(db, cupom):
+            return (f"🚫 Não pus na fila: o cupom {cupom} acabou, então {preco} não vale mais.\n\n"
+                    "Veja o preço de agora na loja e responda a sugestão de novo com link e preço. Ex:\n"
+                    f"{link[0]} 540")
     cur = db.execute(
         "INSERT OR IGNORE INTO ofertas(link,titulo,preco,cupom,criado,foto,expira,origem)"
         " VALUES(?,?,?,?,?,?,?,?)",  # sem "fonte": é sua, sai antes das automáticas

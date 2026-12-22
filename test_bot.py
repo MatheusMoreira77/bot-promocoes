@@ -161,6 +161,30 @@ class Testes(unittest.TestCase):
         for aviso in ("Cupom Shopee", "Novo Cupom Mercado Livre", "NOVOS CUPONS DE DESCONTO", "Cupons ML"):
             self.assertTrue(bot.AVISO_CUPOM_RE.match(aviso))
 
+    def test_sugestao_com_preco_velho_ou_cupom_que_acabou(self):
+        original = bot.ler_canal
+        self.addCleanup(setattr, bot, "ler_canal", original)
+        agora = datetime.now(bot.FUSO)
+        hoje = agora.date().isoformat()
+        post = {7: "Mochila\nDe R$ 216 por R$ 65", 8: "Perfume\nDe R$ 959 por R$ 500\nCupom: MELI5L 🎟️"}
+        bot.ler_canal = lambda c: [(p, None, t, [], None) for p, t in post.items()]
+        for pid, titulo, preco in ((7, "Mochila", "R$ 216,00"), (8, "Perfume", "R$ 959,00")):
+            self.db.execute("INSERT INTO sugestoes(origem,titulo,preco,cupom,link,criado) VALUES(?,?,?,'','https://meli.la/x',?)",
+                            (f"X/{pid}", titulo, preco, hoje))
+        self.db.execute("INSERT INTO ofertas(link,titulo,cupom,esgotado,expira) VALUES('z','z','MELI5L','1',?)", (hoje,))
+        tg = FalsoTelegram()
+        self.assertEqual(bot.enviar_sugestoes(tg, self.db, 111, agora), 1)  # a do cupom que acabou não vai
+        self.assertIn("R$ 65,00", tg.enviadas[0][1])
+        self.db.execute("UPDATE sugestoes SET msg_id=80 WHERE origem='X/8'")  # sugestão que já estava no privado
+        perfume = {"message_id": 80, "caption": "💡 Perfume\n💵 R$ 959,00"}
+        self.assertIn("MELI5L acabou", bot.aceitar_sugestao(self.db, perfume, "https://meli.la/meu1"))
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM ofertas").fetchone()[0], 1)  # não entrou
+        self.assertIn("R$ 540,00", bot.aceitar_sugestao(self.db, perfume, "https://meli.la/meu1 540"))
+        # aviso de cupom que acabou derruba também a sugestão ainda guardada
+        self.db.execute("INSERT INTO sugestoes(origem,cupom) VALUES('X/9','OFF20')")
+        bot.marcar_esgotado(tg, self.db, -100, "Y/1", "Cupom OFF20 Esgotado!")
+        self.assertEqual(self.db.execute("SELECT msg_id FROM sugestoes WHERE origem='X/9'").fetchone()[0], 0)
+
     def test_intervalo_entre_posts(self):
         tg = FalsoTelegram([msg(1, "\n".join(f"https://shope.ee/{i} | Item {i}" for i in range(3)))])
         bot.processar_mensagens(tg, self.db, 111)

@@ -73,6 +73,7 @@ Comandos: `/fila` (quantas faltam sair), `/catalogo` (produtos do `/add` e a sit
 - **Amazon:** troca o link pelo seu código (`AMAZON_TAG`) e põe na fila sozinho.
 - **Mercado Livre e Shopee:** de hora em hora (7h às 21h) o bot te manda até 10 sugestões
   no privado (ML primeiro, depois Shopee; com cupom antes). Toque em **Responder** na sugestão e cole o SEU link: entra na fila.
+  Se o preço na loja for outro, responda com link e preço (`https://meli.la/xxx 540`).
 - **Esgotado:** se o canal de origem marcar o post como esgotado, ou avisar que o cupom acabou,
   o bot edita o seu post com 🚫 ESGOTADO e tira da fila o que ainda não saiu.
 
