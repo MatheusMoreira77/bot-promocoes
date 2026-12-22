@@ -12,6 +12,7 @@ import os
 import re
 import sqlite3
 import sys
+import textwrap
 import time
 import unicodedata
 import urllib.error
@@ -62,6 +63,7 @@ ABERTURAS = ("🔥", "🚨", "⚡", "💥")
 DINHEIRO_RE = re.compile(r"^(R\$)?\s*[\d.,]+$")
 # "de R$ 289,90 por R$ 249,90 com cupom (-14%)", gerado por aplicar_cupons
 DE_POR_RE = re.compile(r"de (R\$ [\d.,]+) por (R\$ [\d.,]+).*?(\(-\d+%\))")
+MAX_TITULO = 400  # letras; a legenda de foto do Telegram aceita 1024 no total
 DIAS_SEM_REPETIR = 3  # o mesmo produto não volta ao canal antes disso
 
 # "🎟️ CODIGO 👉 R$20 OFF" ou "15% OFF", com "Compra mín.: R$229" opcional logo depois
@@ -240,7 +242,7 @@ def interpretar(linha):
         host == h or host.endswith("." + h) for h in HOSTS_OK
     ):
         return None, "link inválido ou de loja não permitida"
-    return (link, titulo[:150], preco[:40], cupom[:40]), None
+    return (link, textwrap.shorten(titulo, MAX_TITULO, placeholder="…"), preco[:40], cupom[:40]), None
 
 
 def formatar(titulo, preco, cupom, link):
@@ -338,7 +340,8 @@ def buscar_fontes(tg, db, grupo_id, agora=None):
             preco = PRECO_RE.search(texto)
             if not (preco and valor(preco[1])):
                 continue  # aviso, propaganda do grupo...
-            titulo = re.sub(r"^\W+", "", next((l for l in texto.splitlines() if l.strip()), ""))[:100]
+            titulo = re.sub(r"^\W+", "", next((l for l in texto.splitlines() if l.strip()), ""))
+            titulo = textwrap.shorten(titulo, MAX_TITULO, placeholder="…")  # sem cortar palavra
             if titulo.lower().startswith("cupom"):
                 continue  # aviso de cupom da loja, não é produto
             cupom = CUPOM_POST_RE.search(texto)

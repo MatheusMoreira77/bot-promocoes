@@ -100,6 +100,20 @@ class Testes(unittest.TestCase):
         self.assertIn("<s>R$ 289,90</s> por <b>R$ 249,90</b> (-14%)", t)
         self.assertIn("<code>K20</code>", t)
 
+    def test_titulo_completo_ate_400_letras(self):
+        agora = datetime(2026, 12, 22, 12, 0, tzinfo=bot.FUSO)
+        originais = bot.ler_canal, bot.FONTES
+        self.addCleanup(lambda: (setattr(bot, "ler_canal", originais[0]), setattr(bot, "FONTES", originais[1])))
+        bot.FONTES = ("X",)
+        longo = "Toshiba Smart TV " + "palavra " * 40 + "fim"  # 340 letras: sai inteiro
+        bot.ler_canal = lambda c: [(1, agora, longo + "\nR$ 1899,99", ["https://www.amazon.com.br/dp/B0HCRDWF9C"], None)]
+        bot.buscar_fontes(FalsoTelegram(), self.db, -100, agora)
+        self.assertEqual(self.db.execute("SELECT titulo FROM ofertas").fetchone()[0], longo)
+        self.assertEqual(bot.interpretar("https://amzn.to/x | " + longo)[0][1], longo)
+        enorme = bot.interpretar("https://amzn.to/x | " + "palavra " * 90)[0][1]
+        self.assertLessEqual(len(enorme), 400)
+        self.assertTrue(enorme.endswith("palavra…"))  # acima de 400, para em palavra inteira
+
     def test_intervalo_entre_posts(self):
         tg = FalsoTelegram([msg(1, "\n".join(f"https://shope.ee/{i} | Item {i}" for i in range(3)))])
         bot.processar_mensagens(tg, self.db, 111)
