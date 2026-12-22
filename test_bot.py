@@ -128,6 +128,15 @@ class Testes(unittest.TestCase):
         self.assertNotIn("Item 4", lista)  # veio dos canais, não é sua
         self.assertIn("2 oferta(s)", tg.enviadas[1][1])  # Item 1 e Item 4; esgotada e vencida não contam
 
+    def test_preco_de_por_e_aviso_de_esgotado(self):
+        for texto, preco in (("De R$ 799 por R$ 496", "496"), ("de: R$ 1.299,90\n💰 Por: R$ 999,90", "999,90"),
+                             ("💵 R$ 513 no PIX", "513"), ("Cabo de R$ 20 com frete", "20")):
+            self.assertEqual(bot.PRECO_RE.search(texto)[1], preco)
+        for texto in ("Esgota RÁPIDO 🙀 Cupom", "Vai esgotar!", "ACABOU DE CAIR"):
+            self.assertIsNone(bot.ESGOTOU_RE.search(texto))
+        for texto in ("Cupom MELI5L Esgotado!", "❌ ESGOTADA", "esgotou", "cupom X acabou"):
+            self.assertIsNotNone(bot.ESGOTOU_RE.search(texto))
+
     def test_intervalo_entre_posts(self):
         tg = FalsoTelegram([msg(1, "\n".join(f"https://shope.ee/{i} | Item {i}" for i in range(3)))])
         bot.processar_mensagens(tg, self.db, 111)

@@ -36,10 +36,11 @@ AMAZON_TAG = "m77tech-20"
 # ML não dá pra trocar sozinho: vira sugestão no seu privado (você responde com o seu link)
 SUGERIR = ("meli.la", "mercadolivre")
 MAX_SUGESTOES = 5  # por hora
-# "ACABOU DE CAIR" e "encerra hoje" são chamadas de oferta, não aviso de fim
-ESGOTOU_RE = re.compile(r"esgot|\bacabou\b(?!\s+de\b)|encerrad|expirou|sem estoque", re.I)
+# "ACABOU DE CAIR", "esgota rápido" e "encerra hoje" são chamadas de oferta, não aviso de fim
+ESGOTOU_RE = re.compile(r"esgot(?:ad|ou)|\bacabou\b(?!\s+de\b)|encerrad|expirou|sem estoque", re.I)
 HORAS_FRESCA = 3  # post dos canais mais velho que isso não é pego
-PRECO_RE = re.compile(r"R\$\s*([\d.,]+)")
+# "De R$ 799 por R$ 496" vale 496
+PRECO_RE = re.compile(r"(?:\bde\b\W*R\$\s*[\d.,]+\W*por\b\W*)?R\$\s*([\d.,]+)", re.I)
 # "Cupom: CODIGO" no fim da linha (ou "... ou OUTRO"); "cupom:\nRESGATE..." não conta
 CUPOM_POST_RE = re.compile(r"(?i:cupom):[ \t]*([A-Z0-9]{4,})[ \t]*(?:$|ou\b|\+)", re.M)
 SEM_TROCA = SUGERIR + ("shopee", "shope.ee", "aliexpress", "magazinevoce", "wa.me")  # não abre esses
