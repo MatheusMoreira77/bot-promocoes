@@ -1,9 +1,11 @@
 """Testes com um Telegram falso (não usa internet nem o seu bot)."""
+import io
 import os
 import re
 import tempfile
 import unittest
 from datetime import datetime
+from unittest import mock
 
 import bot
 
@@ -387,6 +389,21 @@ class Testes(unittest.TestCase):
         self.assertEqual(bot.postar(tg, self.db, -100, 2, range(8, 23), hoje, pausa=0), 0)
         self.assertEqual(bot.postar(tg, self.db, -100, 2, range(8, 23), ontem, pausa=0), 1)
         self.assertIn("R$ 135,00", tg.enviadas[0][1])
+
+    def test_telegram_demorou_a_responder(self):
+        pedidos = []
+
+        def urlopen(req, timeout):
+            pedidos.append(req)
+            if len(pedidos) == 1:
+                raise TimeoutError("The read operation timed out")
+            return io.BytesIO(b'{"result": [7]}')
+
+        with mock.patch("urllib.request.urlopen", urlopen), mock.patch("time.sleep"):
+            self.assertEqual(bot.Telegram("x").chamar("getUpdates"), [7])  # tentou de novo
+            pedidos.clear()
+            self.assertEqual(bot.Telegram("x").chamar("sendMessage", text="oi"), {})
+            self.assertEqual(len(pedidos), 1)  # envio não repete: sairia duplicado
 
 
 if __name__ == "__main__":

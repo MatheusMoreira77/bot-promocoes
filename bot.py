@@ -125,6 +125,11 @@ class Telegram:
                 raise RuntimeError(f"Telegram {e.code} em {metodo}: {corpo.get('description')}")
             except urllib.error.URLError:
                 time.sleep(2)
+            except OSError:  # o pedido foi, mas a resposta não chegou
+                if metodo.startswith("send"):  # pode já ter saído: repetir duplicaria o post
+                    print(f"Telegram não confirmou {metodo}: considerado enviado")
+                    return {}
+                time.sleep(2)
         raise RuntimeError(f"Telegram indisponível em {metodo}")
 
 
