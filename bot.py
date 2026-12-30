@@ -35,8 +35,8 @@ HOSTS_OK = (
 # Canais públicos de onde o bot pega ofertas sozinho, trocando o link pelo nosso
 FONTES = ("Fraguas84Oficial", "PoisonPromos", "HardTecPromocoes")
 AMAZON_TAG = "m77tech-20"
-# ML (e Shopee, se a API dela não trocar o link): viram sugestão no seu privado (você responde com o seu link)
-SUGERIR = ("meli.la", "mercadolivre", "shopee", "shope.ee")
+# ML não dá pra trocar sozinho: vira sugestão no seu privado (você responde com o seu link)
+SUGERIR = ("meli.la", "mercadolivre")
 MAX_SUGESTOES = 10  # por hora
 # "ACABOU DE CAIR", "esgota rápido" e "encerra hoje" são chamadas de oferta, não aviso de fim
 ESGOTOU_RE = re.compile(r"esgot(?:ad|ou)|\bacabou\b(?!\s+de\b)|encerrad|expirou|sem estoque", re.I)
@@ -65,7 +65,7 @@ AJUDA = (
     "Ex: /add https://meli.la/xxx | Kérastase Elixir 100ml | Kerastase | 269,90 | 289,90\n\n"
     "3) Cupons do dia: encaminhe a mensagem de cupons (🎟️ CODIGO 👉 R$20 OFF).\n"
     "O bot posta os cupons com as regras (sem os links) e aplica nos produtos do /add da mesma marca.\n\n"
-    "4) Sugestões (ML/Shopee) que o bot te manda: toque em Responder e cole o SEU link.\n"
+    "4) Sugestões do Mercado Livre que o bot te manda: toque em Responder e cole o SEU link.\n"
     "Se o preço mudou, mande link e preço. Ex: https://meli.la/xxx 540\n\n"
     "Comandos: /fila, /catalogo, /ajuda"
 )
@@ -330,7 +330,7 @@ def foto_envio(foto):
 
 def link_shopee(db, link):
     """Link da Shopee de outro grupo -> o mesmo produto com o NOSSO link, pela API de afiliados.
-    None se não há chave, não é página de produto ou a API falhou (aí vira sugestão)."""
+    None se não há chave, não é página de produto ou a API falhou (aí a oferta é ignorada)."""
     app = os.environ.get("SHOPEE_APP_ID", "").strip()
     segredo = os.environ.get("SHOPEE_SECRET", "").strip()
     if not app or not segredo:
@@ -504,11 +504,11 @@ def marcar_esgotado(tg, db, grupo_id, origem, texto):
 
 
 def enviar_sugestoes(tg, db, dono_id, agora=None):
-    """Manda pro seu privado as ofertas de hoje: ML primeiro, depois Shopee (com cupom antes)."""
+    """Manda pro seu privado as ofertas de hoje do Mercado Livre (com cupom antes)."""
     agora = agora or datetime.now(FUSO)
     pendentes = db.execute(
         "SELECT origem,titulo,preco,cupom,link,foto FROM sugestoes WHERE msg_id IS NULL AND criado=?"
-        " ORDER BY link LIKE '%shope%', cupom='', rowid DESC LIMIT ?", (agora.date().isoformat(), MAX_SUGESTOES)).fetchall()
+        " AND link NOT LIKE '%shope%' ORDER BY cupom='', rowid DESC LIMIT ?", (agora.date().isoformat(), MAX_SUGESTOES)).fetchall()
     with ThreadPoolExecutor(5) as ex:  # a sugestão pode ter horas: mostra o preço de agora
         atuais = list(ex.map(lambda s: reler(s[0], s[2], s[3]), pendentes))
     enviadas = 0
@@ -652,7 +652,8 @@ def processar_mensagens(tg, db, dono_id):
 
 
 def postar(tg, db, grupo_id, max_posts, horas, agora=None, pausa=3, intervalo=0):
-    """Posta até max_posts ofertas da fila, só nas horas escolhidas e com intervalo mínimo (minutos)."""
+    """Posta até max_posts ofertas de CADA loja (Shopee, Amazon e o resto: ML e cupons),
+    só nas horas escolhidas e com intervalo mínimo entre as levas (minutos)."""
     agora = agora or datetime.now(FUSO)
     if agora.hour not in horas:
         print(f"Fora do horário de postagem ({agora.hour}h).")
@@ -663,10 +664,12 @@ def postar(tg, db, grupo_id, max_posts, horas, agora=None, pausa=3, intervalo=0)
         return 0
     # cupom do dia: oferta com "expira" de ontem não é mais postada
     pendentes = db.execute(
-        "SELECT id,titulo,preco,cupom,link,foto FROM ofertas WHERE postado IS NULL"
-        " AND esgotado IS NULL AND (expira IS NULL OR expira >= ?)"
+        "SELECT id,titulo,preco,cupom,link,foto FROM (SELECT *, ROW_NUMBER() OVER ("
+        " PARTITION BY CASE WHEN link LIKE '%shope%' THEN 1 WHEN link LIKE '%amazon.%' OR link LIKE '%amzn.%' THEN 2 END"
         # suas ofertas primeiro (na ordem em que mandou), depois as dos canais, mais novas antes
-        " ORDER BY fonte IS NOT NULL, CASE WHEN fonte IS NULL THEN id ELSE -id END LIMIT ?",
+        " ORDER BY fonte IS NOT NULL, CASE WHEN fonte IS NULL THEN id ELSE -id END) AS vez"
+        " FROM ofertas WHERE postado IS NULL AND esgotado IS NULL AND (expira IS NULL OR expira >= ?))"
+        " WHERE vez <= ? ORDER BY fonte IS NOT NULL, CASE WHEN fonte IS NULL THEN id ELSE -id END",
         (agora.date().isoformat(), max_posts)).fetchall()
     for i, (oid, titulo, preco, cupom, link, foto) in enumerate(pendentes):
         if i:
@@ -717,7 +720,8 @@ def main():
     except (KeyError, ValueError):
         sys.exit("Faltam DONO_ID e GRUPO_ID (rode: python bot.py --descobrir).")
     max_posts = int(os.environ.get("MAX_POR_RODADA", 1))
-    # 1 post a cada 10 min, mesmo com rodadas de 2 em 2 min; 9 dá folga porque a rodada varia alguns segundos
+    # 1 leva (1 post de cada loja) a cada 10 min, mesmo com rodadas de 2 em 2 min;
+    # 9 dá folga porque a rodada varia alguns segundos
     intervalo = int(os.environ.get("INTERVALO_MIN", 9))
     horas = {int(h) for h in os.environ.get("HORARIOS", "8,9,10,11,12,13,14,15,16,17,18,19,20,21,22").split(",")}
     db = abrir_db()

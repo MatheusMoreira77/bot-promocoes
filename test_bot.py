@@ -270,12 +270,11 @@ class Testes(unittest.TestCase):
         self.assertFalse([u for u in abertos if "meli.la" in u or "shopee" in u])  # ML/Shopee nem abre
         self.assertEqual(bot.buscar_fontes(tg, self.db, -100, agora), 0)  # rodada seguinte: nada repetido
 
-        # ML e Shopee viram sugestão (Kabum não); ML antes, com cupom primeiro; "RESGATE" não é código
-        self.assertEqual(bot.enviar_sugestoes(tg, self.db, 111, agora), 3)
+        # só ML vira sugestão (Shopee e Kabum não), com cupom primeiro; "RESGATE" não é código
+        self.assertEqual(bot.enviar_sugestoes(tg, self.db, 111, agora), 2)
         self.assertIn("LAVA50", tg.enviadas[0][1])
         self.assertIn("Kit Meia", tg.enviadas[1][1])
         self.assertIn(bot.RESGATE, tg.enviadas[1][1])
-        self.assertIn("Fone", tg.enviadas[2][1])  # Shopee por último
         self.assertEqual(bot.enviar_sugestoes(tg, self.db, 111, agora), 0)  # não manda 2 vezes
 
         # você responde a sugestão com o seu link -> entra na fila como sua (sai primeiro)
@@ -296,9 +295,12 @@ class Testes(unittest.TestCase):
         self.assertIn("✅ Na fila: Kit Samsung", tg2.enviadas[2][1])  # sugestão que o bot nem conhecia
         self.db.execute("DELETE FROM ofertas WHERE titulo='Kit Samsung'")
         bot.postar(tg2, self.db, -100, 1, range(24), agora, pausa=0)
-        self.assertIn("s.shopee.com.br/MEU", tg2.enviadas[-1][1])
-        self.assertIn("[foto fotoG]", tg2.enviadas[-1][1])  # foto da própria sugestão
-        self.assertIn("LAVA50", tg2.enviadas[-1][1])
+        minha, mouse = [t for _, t in tg2.enviadas[-2:]]  # uma de cada loja, a sua antes
+        self.assertIn("s.shopee.com.br/MEU", minha)
+        self.assertIn("[foto fotoG]", minha)  # foto da própria sugestão
+        self.assertIn("LAVA50", minha)
+        self.assertIn("Mouse G203", mouse)
+        self.db.execute("UPDATE ofertas SET postado=NULL WHERE cupom='GAMER10'")  # volta pra fila: usado no fim do teste
 
         # o canal de origem edita o post da Lava Louças pra "ESGOTADO" -> editamos o nosso post
         self.db.execute("UPDATE ofertas SET msg_id=777 WHERE origem LIKE '%/13'")
@@ -345,9 +347,25 @@ class Testes(unittest.TestCase):
         assinatura = hashlib.sha256(("1231000" + corpo + "abc").encode()).hexdigest()
         self.assertEqual(pedidos[0].get_header("Authorization"),
                          f"SHA256 Credential=123, Timestamp=1000, Signature={assinatura}")
-        # API recusou e página que não é produto: viram sugestão, como antes
-        self.assertEqual([r[0] for r in self.db.execute("SELECT titulo FROM sugestoes ORDER BY titulo")],
-                         ["Fone c", "Fone m"])
+        # API recusou e página que não é produto: ignora (o privado é só do Mercado Livre)
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM sugestoes").fetchone()[0], 0)
+
+    def test_cada_leva_sai_uma_de_cada_loja(self):
+        for link in ("https://s.shopee.com.br/1", "https://s.shopee.com.br/2", "https://s.shopee.com.br/3",
+                     "https://www.amazon.com.br/dp/1", "https://www.amazon.com.br/dp/2"):
+            self.db.execute("INSERT INTO ofertas(link,titulo,fonte) VALUES(?,'x','X')", (link,))
+        self.db.execute("INSERT INTO ofertas(link,titulo) VALUES('https://meli.la/1','x')")  # você aprovou
+        self.db.execute("INSERT INTO sugestoes(origem,titulo,link,criado) VALUES('X/1','x','https://shope.ee/1','2026-12-30')")
+        agora, levas = datetime(2026, 12, 30, 12, tzinfo=bot.FUSO), []
+        for _ in range(4):
+            tg = FalsoTelegram()
+            bot.postar(tg, self.db, -100, 1, range(24), agora, pausa=0)
+            levas.append([t.split("https://")[1] for _, t in tg.enviadas])
+        self.assertEqual(levas, [["meli.la/1", "www.amazon.com.br/dp/2", "s.shopee.com.br/3"],
+                                 ["www.amazon.com.br/dp/1", "s.shopee.com.br/2"],
+                                 ["s.shopee.com.br/1"], []])  # acabou a Amazon: a Shopee sai sozinha
+        # sugestão da Shopee que já estava guardada no banco também não vai pro privado
+        self.assertEqual(bot.enviar_sugestoes(FalsoTelegram(), self.db, 111, agora), 0)
 
     def test_oferta_vencida_na_fila_volta(self):
         agora = datetime(2026, 12, 22, 12, 0, tzinfo=bot.FUSO)

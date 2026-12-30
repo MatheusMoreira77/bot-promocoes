@@ -73,14 +73,15 @@ Comandos: `/fila` (quantas faltam sair), `/catalogo` (produtos do `/add` e a sit
 (no começo do `bot.py`) e pega as ofertas das últimas 3h:
 - **Amazon:** troca o link pelo seu código (`AMAZON_TAG`) e põe na fila sozinho.
 - **Shopee:** com a API de afiliados (`SHOPEE_APP_ID` e `SHOPEE_SECRET` no `.env` e nos Secrets do GitHub),
-  troca pelo seu link e põe na fila sozinho. Sem a API, ou se ela falhar, vira sugestão.
-- **Mercado Livre (e Shopee que não deu pra trocar):** de hora em hora (7h às 21h) o bot te manda até 10 sugestões
-  no privado (ML primeiro, depois Shopee; com cupom antes). Toque em **Responder** na sugestão e cole o SEU link: entra na fila.
+  troca pelo seu link e põe na fila sozinho. Sem a API, ou se ela falhar, a oferta é ignorada.
+- **Mercado Livre:** de hora em hora (7h às 21h) o bot te manda até 10 sugestões
+  no privado (com cupom antes). Toque em **Responder** na sugestão e cole o SEU link: entra na fila.
   Se o preço na loja for outro, responda com link e preço (`https://meli.la/xxx 540`).
 - **Esgotado:** se o canal de origem marcar o post como esgotado, ou avisar que o cupom acabou,
   o bot edita o seu post com 🚫 ESGOTADO e tira da fila o que ainda não saiu.
 
-Sai 1 post a cada 10 min, das 8h às 22h59, enquanto houver oferta na fila.
+A cada 10 min, das 8h às 22h59, saem juntas 1 oferta da Shopee e 1 da Amazon (mais 1 do Mercado Livre
+ou de cupons, se você tiver mandado). Se uma loja não tiver oferta na fila, saem só as outras.
 As ofertas que você manda (e as sugestões que você aceita) saem antes das automáticas.
 
 ## Limitações para saber
