@@ -72,7 +72,9 @@ Comandos: `/fila` (quantas faltam sair), `/catalogo` (produtos do `/add` e a sit
 **Ofertas automáticas dos canais:** a cada rodada o bot lê os canais públicos da lista `FONTES`
 (no começo do `bot.py`) e pega as ofertas das últimas 3h:
 - **Amazon:** troca o link pelo seu código (`AMAZON_TAG`) e põe na fila sozinho.
-- **Mercado Livre e Shopee:** de hora em hora (7h às 21h) o bot te manda até 10 sugestões
+- **Shopee:** com a API de afiliados (`SHOPEE_APP_ID` e `SHOPEE_SECRET` no `.env` e nos Secrets do GitHub),
+  troca pelo seu link e põe na fila sozinho. Sem a API, ou se ela falhar, vira sugestão.
+- **Mercado Livre (e Shopee que não deu pra trocar):** de hora em hora (7h às 21h) o bot te manda até 10 sugestões
   no privado (ML primeiro, depois Shopee; com cupom antes). Toque em **Responder** na sugestão e cole o SEU link: entra na fila.
   Se o preço na loja for outro, responda com link e preço (`https://meli.la/xxx 540`).
 - **Esgotado:** se o canal de origem marcar o post como esgotado, ou avisar que o cupom acabou,

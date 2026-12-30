@@ -6,6 +6,7 @@ Roda UMA vez e sai (ideal para GitHub Actions a cada 10 min):
 
 Só usa a biblioteca padrão do Python (nada para instalar).
 """
+import hashlib
 import html
 import json
 import os
@@ -34,7 +35,7 @@ HOSTS_OK = (
 # Canais públicos de onde o bot pega ofertas sozinho, trocando o link pelo nosso
 FONTES = ("Fraguas84Oficial", "PoisonPromos", "HardTecPromocoes")
 AMAZON_TAG = "m77tech-20"
-# ML e Shopee não dá pra trocar sozinho: viram sugestão no seu privado (você responde com o seu link)
+# ML (e Shopee, se a API dela não trocar o link): viram sugestão no seu privado (você responde com o seu link)
 SUGERIR = ("meli.la", "mercadolivre", "shopee", "shope.ee")
 MAX_SUGESTOES = 10  # por hora
 # "ACABOU DE CAIR", "esgota rápido" e "encerra hoje" são chamadas de oferta, não aviso de fim
@@ -50,6 +51,9 @@ RESGATE = "resgate na loja antes de comprar"
 # aviso de cupom da loja, não é produto
 AVISO_CUPOM_RE = re.compile(r"(?:novos?\s+)?cupo(?:m|ns)\b", re.I)
 SEM_TROCA = SUGERIR + ("aliexpress", "magazinevoce", "wa.me")  # não abre esses
+SHOPEE_API = "https://open-api.affiliate.shopee.com.br/graphql"
+# shopee.com.br/product/LOJA/ITEM, /opaanlp/LOJA/ITEM (link de afiliado aberto) ou /nome-i.LOJA.ITEM
+SHOPEE_ITEM_RE = re.compile(r"(?:/(?:product|opaanlp)/|-i\.)(\d+)[/.](\d+)")
 ASIN_RE = re.compile(r"/(?:dp|gp/product)/([A-Z0-9]{10})")
 
 AJUDA = (
@@ -324,9 +328,49 @@ def foto_envio(foto):
         return None
 
 
-def trocar_link(link):
+def link_shopee(db, link):
+    """Link da Shopee de outro grupo -> o mesmo produto com o NOSSO link, pela API de afiliados.
+    None se não há chave, não é página de produto ou a API falhou (aí vira sugestão)."""
+    app = os.environ.get("SHOPEE_APP_ID", "").strip()
+    segredo = os.environ.get("SHOPEE_SECRET", "").strip()
+    if not app or not segredo:
+        return None
+    final = urllib.parse.urlparse(baixar(link)[0])
+    item = SHOPEE_ITEM_RE.search(final.path)
+    if not item or final.hostname not in ("shopee.com.br", "www.shopee.com.br"):
+        return None
+    produto = f"https://shopee.com.br/product/{item[1]}/{item[2]}"
+    # guarda o link gerado: a fila reconhece produto repetido pelo link, e a API pode gerar outro
+    nosso = _meta(db, produto)
+    if nosso:
+        return nosso
+    corpo = json.dumps({"query": 'mutation{generateShortLink(input:{originUrl:"%s"}){shortLink}}' % produto})
+    hora = int(time.time())
+    assinatura = hashlib.sha256(f"{app}{hora}{corpo}{segredo}".encode()).hexdigest()
+    req = urllib.request.Request(SHOPEE_API, data=corpo.encode(), headers={
+        "Content-Type": "application/json",
+        "Authorization": f"SHA256 Credential={app}, Timestamp={hora}, Signature={assinatura}"})
+    try:
+        with urllib.request.urlopen(req, timeout=15) as r:
+            resposta = json.load(r)
+        if resposta.get("errors"):
+            print(f"Shopee recusou: {resposta['errors'][0].get('message')}")
+            return None
+        nosso = resposta["data"]["generateShortLink"]["shortLink"]
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        print(f"Shopee não respondeu direito: {type(e).__name__}")
+        return None
+    if not nosso:
+        return None
+    db.execute("INSERT OR REPLACE INTO meta(chave,valor) VALUES(?,?)", (produto, nosso))
+    return nosso
+
+
+def trocar_link(db, link):
     """Link de afiliado de outro grupo -> o mesmo produto com o NOSSO código (ou None)."""
     host = urllib.parse.urlparse(link).hostname or ""
+    if host == "shope.ee" or host.endswith("shopee.com.br"):
+        return link_shopee(db, link)
     if not host or host == "t.me" or any(x in host for x in SEM_TROCA):
         return None
     # link direto da Amazon nem precisa abrir
@@ -380,7 +424,7 @@ def cupom_acabou(db, cupom):
 
 
 def buscar_fontes(tg, db, grupo_id, agora=None):
-    """Lê os canais FONTES: Amazon vai pra fila com o nosso link, ML/Shopee vira sugestão,
+    """Lê os canais FONTES: Amazon e Shopee (com a API) vão pra fila com o nosso link, ML vira sugestão,
     e post marcado como esgotado (ou cupom que acabou) é marcado no nosso canal também."""
     agora = agora or datetime.now(FUSO)
     limite = (agora - timedelta(days=DIAS_SEM_REPETIR)).isoformat(timespec="seconds")
@@ -403,7 +447,7 @@ def buscar_fontes(tg, db, grupo_id, agora=None):
             if AVISO_CUPOM_RE.match(titulo):
                 continue
             dados = (titulo, reais(valor(preco[1])), ler_cupom(texto))
-            link = next(filter(None, map(trocar_link, links)), None)  # 1º link que deu pra trocar
+            link = next(filter(None, (trocar_link(db, l) for l in links)), None)  # 1º link que deu pra trocar
             if link:
                 # mesmo produto em vários canais = mesmo link: entra uma vez só
                 cur = db.execute(

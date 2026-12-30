@@ -38,6 +38,8 @@ jobs:
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
           DONO_ID: ${{ secrets.DONO_ID }}
           GRUPO_ID: ${{ secrets.GRUPO_ID }}
+          SHOPEE_APP_ID: ${{ secrets.SHOPEE_APP_ID }}
+          SHOPEE_SECRET: ${{ secrets.SHOPEE_SECRET }}
         run: python bot.py
 
       # Guarda o banco de volta na branch "data" (só se mudou)

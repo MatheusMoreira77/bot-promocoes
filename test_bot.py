@@ -1,4 +1,5 @@
 """Testes com um Telegram falso (não usa internet nem o seu bot)."""
+import hashlib
 import io
 import os
 import re
@@ -314,6 +315,39 @@ class Testes(unittest.TestCase):
         pagina["html"] += post(20, "2026-12-21T17:00:00+00:00", "Cupom GAMER10 acabou, galera")
         bot.buscar_fontes(tg2, self.db, -100, agora)
         self.assertEqual(bot.postar(FalsoTelegram(), self.db, -100, 5, range(24), agora, pausa=0), 0)
+
+    def test_shopee_troca_o_link_pela_api(self):
+        pedidos, respostas = [], []
+
+        def urlopen(req, timeout):
+            pedidos.append(req)
+            return io.BytesIO(respostas.pop(0))
+
+        paginas = {"https://s.shopee.com.br/a": "https://shopee.com.br/opaanlp/11/22?utm_source=an_outro",
+                   "https://s.shopee.com.br/b": "https://shopee.com.br/Fone-Bom-i.11.22?x=1",
+                   "https://s.shopee.com.br/c": "https://shopee.com.br/product/11/33",
+                   "https://s.shopee.com.br/m": "https://shopee.com.br/m/cupom-de-desconto"}
+        agora = datetime(2026, 12, 30, 12, 0, tzinfo=bot.FUSO)
+        posts = [(i, agora, f"Fone {c}\nR$ 50", [f"https://s.shopee.com.br/{c}"], None)
+                 for i, c in enumerate("abcm", 1)]
+        respostas += [b'{"data":{"generateShortLink":{"shortLink":"https://s.shopee.com.br/MEU"}}}',
+                      b'{"errors":[{"message":"error [10020]: Invalid Signature"}],"data":null}']
+        with mock.patch.dict(os.environ, SHOPEE_APP_ID="123", SHOPEE_SECRET="abc"), \
+                mock.patch("urllib.request.urlopen", urlopen), mock.patch("time.time", lambda: 1000), \
+                mock.patch.object(bot, "FONTES", ("X",)), mock.patch.object(bot, "ler_canal", lambda c: posts), \
+                mock.patch.object(bot, "baixar", lambda u: (paginas[u], "")):
+            self.assertEqual(bot.buscar_fontes(FalsoTelegram(), self.db, -100, agora), 1)
+        self.assertEqual([r[0] for r in self.db.execute("SELECT link FROM ofertas")], ["https://s.shopee.com.br/MEU"])
+        self.assertEqual(len(pedidos), 2)  # "b" é o mesmo produto de "a": nem chama a API de novo
+        corpo = pedidos[0].data.decode()
+        self.assertIn("https://shopee.com.br/product/11/22", corpo)
+        self.assertNotIn("an_outro", corpo)
+        assinatura = hashlib.sha256(("1231000" + corpo + "abc").encode()).hexdigest()
+        self.assertEqual(pedidos[0].get_header("Authorization"),
+                         f"SHA256 Credential=123, Timestamp=1000, Signature={assinatura}")
+        # API recusou e página que não é produto: viram sugestão, como antes
+        self.assertEqual([r[0] for r in self.db.execute("SELECT titulo FROM sugestoes ORDER BY titulo")],
+                         ["Fone c", "Fone m"])
 
     def test_oferta_vencida_na_fila_volta(self):
         agora = datetime(2026, 12, 22, 12, 0, tzinfo=bot.FUSO)
