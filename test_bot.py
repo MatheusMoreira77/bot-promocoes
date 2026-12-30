@@ -350,6 +350,52 @@ class Testes(unittest.TestCase):
         # API recusou e página que não é produto: ignora (o privado é só do Mercado Livre)
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM sugestoes").fetchone()[0], 0)
 
+    def test_cupom_da_shopee_sai_sozinho(self):
+        agora = datetime(2026, 12, 30, 12, 0, tzinfo=bot.FUSO)
+        full = "Novo Cupom Shopee Full\n\n🎟 15% OFF, limite R$15\n\n✅ Resgate aqui: https://s.shopee.com.br/c\n\n"
+        textos = [
+            "🔥 Cupom Shopee\n\n🎟️ R$ 5 OFF em R$ 25: 4FFD3Z3MBR0\n\n✅ Resgate aqui\nhttps://s.shopee.com.br/w\n\n#anuncio",
+            "NOVO CUPOM SHOPEE!\n🎟️ 4FFD3Z3MBR0\nR$5 acima de R$25!\n👉 https://s.shopee.com.br/w",  # o mesmo cupom
+            full + "(ANUNCIO)\n🏆Amazon prime\nhttps://amzn.to/outro",
+            "Cupons Shopee\nhttps://s.shopee.com.br/c",                     # não diz qual é o cupom
+            "Novo Cupom Mercado Livre\nR$ 20 OFF: MELI20\nhttps://meli.la/x",  # outra loja
+            "Cupom Shopee\nR$ 9 OFF\nhttps://s.shopee.com.br/x",            # página que não reconhece
+        ]
+        posts = [(i, agora, t, bot.re.findall(r"https://\S+", t), "https://foto") for i, t in enumerate(textos, 1)]
+        paginas = {"w": "https://shopee.com.br/user/voucher-wallet?utm_source=an_outro", "x": "https://shopee.com.br/live",
+                   "c": "https://shopee.com.br/m/cupom-de-desconto?utm_source=an_outro"}
+
+        def urlopen(req, timeout):
+            nosso = "CARTEIRA" if b"voucher-wallet" in req.data else "PAGINA"
+            self.assertNotIn(b"an_outro", req.data)
+            return io.BytesIO(b'{"data":{"generateShortLink":{"shortLink":"https://s.shopee.com.br/%s"}}}' % nosso.encode())
+
+        with mock.patch.dict(os.environ, SHOPEE_APP_ID="123", SHOPEE_SECRET="abc"), \
+                mock.patch("urllib.request.urlopen", urlopen), \
+                mock.patch.object(bot, "FONTES", ("X",)), mock.patch.object(bot, "ler_canal", lambda c: posts), \
+                mock.patch.object(bot, "baixar", lambda u: (paginas[u[-1]], "")):
+            self.assertEqual(bot.buscar_fontes(FalsoTelegram(), self.db, -100, agora), 2)
+        self.db.execute("INSERT INTO ofertas(link,titulo,fonte) VALUES('https://s.shopee.com.br/1','Fone','X')")
+        tg = FalsoTelegram()
+        bot.postar(tg, self.db, -100, 1, range(24), agora, pausa=0)
+        self.assertEqual(len(tg.enviadas), 2)  # o cupom não tira a vez do produto da Shopee
+        bot.postar(tg, self.db, -100, 1, range(24), agora, pausa=0)
+        enviados = [t for _, t in tg.enviadas]
+        self.assertIn("🚨 <b>CUPOM SHOPEE</b>\n\n🎟️ R$ 5 OFF em R$ 25: <code>4FFD3Z3MBR0</code>\n"
+                      "👉 https://s.shopee.com.br/CARTEIRA", enviados)
+        self.assertIn("🚨 <b>NOVO CUPOM SHOPEE FULL</b>\n\n🎟 15% OFF, limite R$15\n"
+                      "👉 https://s.shopee.com.br/PAGINA", enviados)
+        # avisaram que acabou: o post do cupom é marcado
+        self.db.execute("UPDATE ofertas SET msg_id=9 WHERE cupom='4FFD3Z3MBR0'")
+        tg.chamar = mock.Mock()
+        bot.marcar_esgotado(tg, self.db, -100, "Y/1", "Cupom 4FFD3Z3MBR0 acabou")
+        self.assertIn("ESGOTADO", tg.chamar.call_args.kwargs["caption"])
+
+        # encaminhado por você: o título é da loja certa
+        bot.enfileirar_cupons(self.db, "Cupons Shopee\nFEST4 👉 R$20 OFF")
+        link, titulo = self.db.execute("SELECT link,titulo FROM ofertas ORDER BY id DESC").fetchone()
+        self.assertTrue(bot.formatar(titulo, "", "", link).startswith("🚨 <b>CUPONS SHOPEE</b>"))
+
     def test_cada_leva_sai_uma_de_cada_loja(self):
         for link in ("https://s.shopee.com.br/1", "https://s.shopee.com.br/2", "https://s.shopee.com.br/3",
                      "https://www.amazon.com.br/dp/1", "https://www.amazon.com.br/dp/2"):

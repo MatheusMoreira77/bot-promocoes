@@ -54,6 +54,12 @@ SEM_TROCA = SUGERIR + ("aliexpress", "magazinevoce", "wa.me")  # não abre esses
 SHOPEE_API = "https://open-api.affiliate.shopee.com.br/graphql"
 # shopee.com.br/product/LOJA/ITEM, /opaanlp/LOJA/ITEM (link de afiliado aberto) ou /nome-i.LOJA.ITEM
 SHOPEE_ITEM_RE = re.compile(r"(?:/(?:product|opaanlp)/|-i\.)(\d+)[/.](\d+)")
+# páginas de cupom da Shopee: shopee.com.br/m/cupom-de-desconto, /user/voucher-wallet
+SHOPEE_CUPOM_RE = re.compile(r"/m/[\w-]+/?|/user/voucher-wallet/?", re.A)
+# código de cupom solto no texto: maiúsculas E números (não pega "SHOPEE" nem pedaço de link)
+CODIGO_RE = re.compile(r"(?<![/\w])(?=[A-Z]*\d)(?=\d*[A-Z])[A-Z0-9]{5,}\b")
+# linha de aviso de cupom que vale copiar; o resto é propaganda do canal de origem
+REGRA_RE = re.compile(r"\d|v[áa]lid|somente|apenas|pagando", re.I)
 ASIN_RE = re.compile(r"/(?:dp|gp/product)/([A-Z0-9]{10})")
 
 AJUDA = (
@@ -254,9 +260,12 @@ def enfileirar_cupons(db, texto):
         elif codigos and linha and "http" not in linha:
             linhas.append(linha)
     agora = datetime.now(FUSO)
+    loja = ""
+    if "shopee" in texto.lower():
+        loja, linhas = "shopee:", ["Cupons Shopee"] + linhas
     cur = db.execute(  # o "link" só identifica: a mesma mensagem não entra duas vezes no dia
         "INSERT OR IGNORE INTO ofertas(link,titulo,preco,cupom,criado) VALUES(?,?,'','',?)",
-        (f"cupons:{agora.date()}:{','.join(codigos)}", "\n".join(linhas), agora.isoformat(timespec="seconds")))
+        (f"cupons:{loja}{agora.date()}:{','.join(codigos)}", "\n".join(linhas), agora.isoformat(timespec="seconds")))
     db.commit()
     return f"✅ Post com {len(codigos)} cupom(ns) na fila do canal" if cur.rowcount \
         else "⚠️ Você já mandou esses cupons hoje"
@@ -282,6 +291,10 @@ def interpretar(linha):
 
 def formatar(titulo, preco, cupom, link):
     """Texto final da oferta (HTML do Telegram)."""
+    if link.startswith("cupons:shopee:"):  # veio de cupom_shopee, ou de enfileirar_cupons (sem título)
+        cabeca, _, resto = titulo.partition("\n")
+        return f"🚨 <b>{html.escape(cabeca.upper())}</b>\n\n" + CODIGO_RE.sub(
+            r"<code>\g<0></code>", html.escape(resto))  # toque copia
     if link.startswith("cupons:"):  # veio de enfileirar_cupons
         return "🚨 <b>CUPONS MERCADO LIVRE</b>\n\n" + re.sub(
             r"([A-Z0-9]{3,})(\s*👉)", r"<code>\1</code>\2", html.escape(titulo))  # toque copia
@@ -328,18 +341,23 @@ def foto_envio(foto):
         return None
 
 
-def link_shopee(db, link):
-    """Link da Shopee de outro grupo -> o mesmo produto com o NOSSO link, pela API de afiliados.
-    None se não há chave, não é página de produto ou a API falhou (aí a oferta é ignorada)."""
+def link_shopee(db, link, cupom=False):
+    """Link da Shopee de outro grupo -> a mesma página com o NOSSO link, pela API de afiliados.
+    None se não há chave, não é página de produto (ou de cupom, se cupom=True) ou a API falhou."""
     app = os.environ.get("SHOPEE_APP_ID", "").strip()
     segredo = os.environ.get("SHOPEE_SECRET", "").strip()
     if not app or not segredo:
         return None
     final = urllib.parse.urlparse(baixar(link)[0])
     item = SHOPEE_ITEM_RE.search(final.path)
-    if not item or final.hostname not in ("shopee.com.br", "www.shopee.com.br"):
+    if final.hostname not in ("shopee.com.br", "www.shopee.com.br"):
         return None
-    produto = f"https://shopee.com.br/product/{item[1]}/{item[2]}"
+    if item:
+        produto = f"https://shopee.com.br/product/{item[1]}/{item[2]}"
+    elif cupom and SHOPEE_CUPOM_RE.fullmatch(final.path):
+        produto = f"https://shopee.com.br{final.path}"
+    else:
+        return None
     # guarda o link gerado: a fila reconhece produto repetido pelo link, e a API pode gerar outro
     nosso = _meta(db, produto)
     if nosso:
@@ -423,6 +441,34 @@ def cupom_acabou(db, cupom):
         (cupom, datetime.now(FUSO).date().isoformat())).fetchone() is not None
 
 
+def cupom_shopee(db, texto, canal, origem, agora):
+    """Aviso de cupom da Shopee de um canal -> post na fila com as regras e o NOSSO link (1 = entrou)."""
+    texto = re.split(r"[(#]\s*an[úu]ncio", texto, flags=re.I)[0]
+    linhas, regras = [], ""
+    for linha in filter(None, map(str.strip, texto.splitlines())):
+        sem_link = re.sub(r"https?://\S+", "", linha).strip()
+        if not linhas or REGRA_RE.search(sem_link):  # a 1ª linha é o título ("Novo Cupom Shopee Full")
+            linhas.append(sem_link)
+            regras += sem_link + "\n"
+        for link in re.findall(r"https?://\S+", linha):
+            host = urllib.parse.urlparse(link).hostname or ""
+            nosso = link_shopee(db, link, cupom=True) if host.endswith(("shopee.com.br", "shope.ee")) else None
+            if not nosso:
+                return 0  # nunca posta link dos outros
+            linhas.append("👉 " + nosso)
+    codigos = sorted(set(CODIGO_RE.findall(regras)))
+    # o mesmo cupom em vários canais entra uma vez por dia: reconhece pelo código, ou pelos valores
+    chave = codigos or re.findall(r"\d+", regras)
+    if not chave or not any(l.startswith("👉 https") for l in linhas):
+        return 0
+    linhas[0] = re.sub(r"^\W+", "", linhas[0])
+    hoje = agora.date().isoformat()
+    return db.execute(
+        "INSERT OR IGNORE INTO ofertas(link,titulo,preco,cupom,criado,expira,fonte,origem) VALUES(?,?,'',?,?,?,?,?)",
+        (f"cupons:shopee:{hoje}:{','.join(chave)}", "\n".join(linhas), codigos[0] if len(codigos) == 1 else "",
+         agora.isoformat(timespec="seconds"), hoje, canal, origem)).rowcount
+
+
 def buscar_fontes(tg, db, grupo_id, agora=None):
     """Lê os canais FONTES: Amazon e Shopee (com a API) vão pra fila com o nosso link, ML vira sugestão,
     e post marcado como esgotado (ou cupom que acabou) é marcado no nosso canal também."""
@@ -439,13 +485,14 @@ def buscar_fontes(tg, db, grupo_id, agora=None):
                 continue
             if pid <= ultimo or agora - quando > timedelta(hours=HORAS_FRESCA):
                 continue
-            preco = PRECO_RE.search(texto)
-            if not (preco and valor(preco[1])):
-                continue  # aviso, propaganda do grupo...
             titulo = re.sub(r"^\W+", "", next((l for l in texto.splitlines() if l.strip()), ""))
             titulo = textwrap.shorten(titulo, MAX_TITULO, placeholder="…")  # sem cortar palavra
             if AVISO_CUPOM_RE.match(titulo):
+                novas += cupom_shopee(db, texto, canal, origem, agora)
                 continue
+            preco = PRECO_RE.search(texto)
+            if not (preco and valor(preco[1])):
+                continue  # aviso, propaganda do grupo...
             dados = (titulo, reais(valor(preco[1])), ler_cupom(texto))
             link = next(filter(None, (trocar_link(db, l) for l in links)), None)  # 1º link que deu pra trocar
             if link:
@@ -665,7 +712,7 @@ def postar(tg, db, grupo_id, max_posts, horas, agora=None, pausa=3, intervalo=0)
     # cupom do dia: oferta com "expira" de ontem não é mais postada
     pendentes = db.execute(
         "SELECT id,titulo,preco,cupom,link,foto FROM (SELECT *, ROW_NUMBER() OVER ("
-        " PARTITION BY CASE WHEN link LIKE '%shope%' THEN 1 WHEN link LIKE '%amazon.%' OR link LIKE '%amzn.%' THEN 2 END"
+        " PARTITION BY CASE WHEN link LIKE 'https://%shope%' THEN 1 WHEN link LIKE '%amazon.%' OR link LIKE '%amzn.%' THEN 2 END"
         # suas ofertas primeiro (na ordem em que mandou), depois as dos canais, mais novas antes
         " ORDER BY fonte IS NOT NULL, CASE WHEN fonte IS NULL THEN id ELSE -id END) AS vez"
         " FROM ofertas WHERE postado IS NULL AND esgotado IS NULL AND (expira IS NULL OR expira >= ?))"
