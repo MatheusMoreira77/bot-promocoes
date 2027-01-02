@@ -319,9 +319,11 @@ class Testes(unittest.TestCase):
         self.assertEqual(bot.postar(FalsoTelegram(), self.db, -100, 5, range(24), agora, pausa=0), 0)
 
     def test_shopee_troca_o_link_pela_api(self):
-        pedidos, respostas = [], []
+        pedidos = []
 
         def urlopen(req, timeout):
+            if b"productOfferV2" in req.data:
+                return io.BytesIO(b'{"data":{"productOfferV2":{"nodes":[{"sales":7,"priceMin":"60"}]}}}')
             pedidos.append(req)
             return io.BytesIO(respostas.pop(0))
 
@@ -332,8 +334,8 @@ class Testes(unittest.TestCase):
         agora = datetime(2026, 12, 30, 12, 0, tzinfo=bot.FUSO)
         posts = [(i, agora, f"Fone {c}\nR$ 50", [f"https://s.shopee.com.br/{c}"], None)
                  for i, c in enumerate("abcm", 1)]
-        respostas += [b'{"data":{"generateShortLink":{"shortLink":"https://s.shopee.com.br/MEU"}}}',
-                      b'{"errors":[{"message":"error [10020]: Invalid Signature"}],"data":null}']
+        respostas = [b'{"data":{"generateShortLink":{"shortLink":"https://s.shopee.com.br/MEU"}}}',
+                     b'{"errors":[{"message":"error [10020]: Invalid Signature"}],"data":null}']
         with mock.patch.dict(os.environ, SHOPEE_APP_ID="123", SHOPEE_SECRET="abc"), \
                 mock.patch("urllib.request.urlopen", urlopen), mock.patch("time.time", lambda: 1000), \
                 mock.patch.object(bot, "FONTES", ("X",)), mock.patch.object(bot, "ler_canal", lambda c: posts), \
@@ -395,6 +397,30 @@ class Testes(unittest.TestCase):
         bot.enfileirar_cupons(self.db, "Cupons Shopee\nFEST4 👉 R$20 OFF")
         link, titulo = self.db.execute("SELECT link,titulo FROM ofertas ORDER BY id DESC").fetchone()
         self.assertTrue(bot.formatar(titulo, "", "", link).startswith("🚨 <b>CUPONS SHOPEE</b>"))
+
+    def test_shopee_mais_vendido_sai_primeiro(self):
+        agora = datetime(2026, 12, 30, 12, 0, tzinfo=bot.FUSO)
+        # item: (vendas, preço na loja)
+        loja = {1: (5, 60), 2: (900, 60), 3: (40, 60), 4: (99999, 1999), 5: None}
+        posts = [(i, agora, f"Produto {i}\nR$ 50", [f"https://s.shopee.com.br/{i}"], None) for i in loja]
+
+        def api(consulta):
+            item = int(re.search(r"(?:itemId:|product/9/)(\d+)", consulta)[1])
+            if "generateShortLink" in consulta:
+                return {"generateShortLink": {"shortLink": f"https://s.shopee.com.br/N{item}"}}
+            return loja[item] and {"productOfferV2": {"nodes": [{"sales": loja[item][0], "priceMin": str(loja[item][1])}]}}
+
+        with mock.patch.dict(os.environ, SHOPEE_APP_ID="123"), mock.patch.object(bot, "shopee_api", api), \
+                mock.patch.object(bot, "FONTES", ("X",)), mock.patch.object(bot, "ler_canal", lambda c: posts), \
+                mock.patch.object(bot, "baixar", lambda u: (f"https://shopee.com.br/product/9/{u[-1]}", "")):
+            self.assertEqual(bot.buscar_fontes(FalsoTelegram(), self.db, -100, agora), 4)  # 4: R$ 50 por um de R$ 1.999
+        # campeão de vendas, mas de 5h atrás: o preço pode ter mudado, espera as novas
+        self.db.execute("INSERT INTO ofertas(link,titulo,fonte,criado,vendas) VALUES"
+                        "('https://s.shopee.com.br/N6','Produto 6','X','2026-12-30T07:00:00-03:00',5000)")
+        tg = FalsoTelegram()
+        for _ in range(5):
+            bot.postar(tg, self.db, -100, 1, range(24), agora, pausa=0)
+        self.assertEqual([re.search(r"Produto (\d)", t)[1] for _, t in tg.enviadas], ["2", "3", "1", "5", "6"])
 
     def test_cada_leva_sai_uma_de_cada_loja(self):
         for link in ("https://s.shopee.com.br/1", "https://s.shopee.com.br/2", "https://s.shopee.com.br/3",

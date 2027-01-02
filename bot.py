@@ -40,6 +40,8 @@ SUGERIR = ("meli.la", "mercadolivre")
 MAX_SUGESTOES = 10  # por hora
 # "ACABOU DE CAIR", "esgota rápido" e "encerra hoje" são chamadas de oferta, não aviso de fim
 ESGOTOU_RE = re.compile(r"esgot(?:ad|ou)|\bacabou\b(?!\s+de\b)|encerrad|expirou|sem estoque", re.I)
+# "R$ 100" para um produto de R$ 1.999 na loja é outro número do post (cupom, desconto), não o preço
+PRECO_SUSPEITO = 0.15
 HORAS_FRESCA = 3  # post dos canais mais velho que isso não é pego
 # "De R$ 799 por R$ 496" vale 496
 PRECO_RE = re.compile(r"(?:\bde\b\W*R\$\s*[\d.,]+\W*por\b\W*)?R\$\s*([\d.,]+)", re.I)
@@ -156,7 +158,7 @@ def abrir_db(caminho=DB):
     db.execute(
         "CREATE TABLE IF NOT EXISTS catalogo(link TEXT PRIMARY KEY, titulo TEXT, marca TEXT,"
         "preco REAL, preco_de REAL, foto TEXT)")
-    for col in ("foto", "expira", "fonte", "origem", "msg_id", "esgotado"):  # colunas novas na fila que já existe no GitHub
+    for col in ("foto", "expira", "fonte", "origem", "msg_id", "esgotado", "vendas"):  # colunas novas na fila que já existe no GitHub
         try:
             db.execute(f"ALTER TABLE ofertas ADD COLUMN {col} TEXT")
         except sqlite3.OperationalError:
@@ -341,13 +343,47 @@ def foto_envio(foto):
         return None
 
 
-def link_shopee(db, link, cupom=False):
-    """Link da Shopee de outro grupo -> a mesma página com o NOSSO link, pela API de afiliados.
-    None se não há chave, não é página de produto (ou de cupom, se cupom=True) ou a API falhou."""
+def shopee_api(consulta):
+    """Consulta a API de afiliados da Shopee -> dados, ou None se não há chave ou ela falhou."""
     app = os.environ.get("SHOPEE_APP_ID", "").strip()
     segredo = os.environ.get("SHOPEE_SECRET", "").strip()
     if not app or not segredo:
         return None
+    corpo = json.dumps({"query": consulta})
+    hora = int(time.time())
+    assinatura = hashlib.sha256(f"{app}{hora}{corpo}{segredo}".encode()).hexdigest()
+    req = urllib.request.Request(SHOPEE_API, data=corpo.encode(), headers={
+        "Content-Type": "application/json",
+        "Authorization": f"SHA256 Credential={app}, Timestamp={hora}, Signature={assinatura}"})
+    try:
+        with urllib.request.urlopen(req, timeout=15) as r:
+            resposta = json.load(r)
+        if resposta.get("errors"):
+            print(f"Shopee recusou: {resposta['errors'][0].get('message')}")
+            return None
+        return resposta["data"]
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        print(f"Shopee não respondeu direito: {type(e).__name__}")
+        return None
+
+
+def vendas_shopee(db, link):
+    """(quantas vendas, preço na loja) do produto do NOSSO link; (None, None) se não der pra saber."""
+    produto = db.execute("SELECT chave FROM meta WHERE valor=? AND chave LIKE 'https://shopee.com.br/product/%'",
+                         (link,)).fetchone()
+    if not produto:
+        return None, None
+    loja, item = produto[0].split("/")[-2:]
+    dados = shopee_api("{productOfferV2(shopId:%s,itemId:%s,limit:1){nodes{sales priceMin}}}" % (loja, item))
+    achados = ((dados or {}).get("productOfferV2") or {}).get("nodes")
+    return (achados[0]["sales"], float(achados[0]["priceMin"] or 0)) if achados else (None, None)
+
+
+def link_shopee(db, link, cupom=False):
+    """Link da Shopee de outro grupo -> a mesma página com o NOSSO link, pela API de afiliados.
+    None se não há chave, não é página de produto (ou de cupom, se cupom=True) ou a API falhou."""
+    if not os.environ.get("SHOPEE_APP_ID", "").strip():
+        return None  # sem chave: nem abre o link
     final = urllib.parse.urlparse(baixar(link)[0])
     item = SHOPEE_ITEM_RE.search(final.path)
     if final.hostname not in ("shopee.com.br", "www.shopee.com.br"):
@@ -362,22 +398,8 @@ def link_shopee(db, link, cupom=False):
     nosso = _meta(db, produto)
     if nosso:
         return nosso
-    corpo = json.dumps({"query": 'mutation{generateShortLink(input:{originUrl:"%s"}){shortLink}}' % produto})
-    hora = int(time.time())
-    assinatura = hashlib.sha256(f"{app}{hora}{corpo}{segredo}".encode()).hexdigest()
-    req = urllib.request.Request(SHOPEE_API, data=corpo.encode(), headers={
-        "Content-Type": "application/json",
-        "Authorization": f"SHA256 Credential={app}, Timestamp={hora}, Signature={assinatura}"})
-    try:
-        with urllib.request.urlopen(req, timeout=15) as r:
-            resposta = json.load(r)
-        if resposta.get("errors"):
-            print(f"Shopee recusou: {resposta['errors'][0].get('message')}")
-            return None
-        nosso = resposta["data"]["generateShortLink"]["shortLink"]
-    except (OSError, ValueError, KeyError, TypeError) as e:
-        print(f"Shopee não respondeu direito: {type(e).__name__}")
-        return None
+    dados = shopee_api('mutation{generateShortLink(input:{originUrl:"%s"}){shortLink}}' % produto)
+    nosso = ((dados or {}).get("generateShortLink") or {}).get("shortLink")
     if not nosso:
         return None
     db.execute("INSERT OR REPLACE INTO meta(chave,valor) VALUES(?,?)", (produto, nosso))
@@ -496,17 +518,21 @@ def buscar_fontes(tg, db, grupo_id, agora=None):
             dados = (titulo, reais(valor(preco[1])), ler_cupom(texto))
             link = next(filter(None, (trocar_link(db, l) for l in links)), None)  # 1º link que deu pra trocar
             if link:
+                vendas, na_loja = vendas_shopee(db, link)
+                if na_loja and valor(preco[1]) < na_loja * PRECO_SUSPEITO:
+                    print(f"Preço lido errado, ignorado: {origem}")
+                    continue
                 # mesmo produto em vários canais = mesmo link: entra uma vez só
                 cur = db.execute(
-                    "INSERT INTO ofertas(link,titulo,preco,cupom,criado,foto,expira,fonte,origem)"
-                    " VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(link) DO UPDATE SET titulo=excluded.titulo,"
+                    "INSERT INTO ofertas(link,titulo,preco,cupom,criado,foto,expira,fonte,origem,vendas)"
+                    " VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(link) DO UPDATE SET titulo=excluded.titulo,"
                     " preco=excluded.preco, cupom=excluded.cupom, criado=excluded.criado,"
                     " foto=excluded.foto, expira=excluded.expira, fonte=excluded.fonte,"
-                    " origem=excluded.origem, postado=NULL, msg_id=NULL, esgotado=NULL "
+                    " origem=excluded.origem, vendas=excluded.vendas, postado=NULL, msg_id=NULL, esgotado=NULL "
                     # já na fila: fica como está; postado há +3 dias, ou venceu sem ser postado: volta
                     "WHERE ofertas.postado < ? OR (ofertas.postado IS NULL AND ofertas.expira < ?)",
                     (link, *dados, agora.isoformat(timespec="seconds"), foto,
-                     agora.date().isoformat(), canal, origem, limite, agora.date().isoformat()))
+                     agora.date().isoformat(), canal, origem, vendas, limite, agora.date().isoformat()))
                 novas += cur.rowcount
             elif any(x in (urllib.parse.urlparse(l).hostname or "") for l in links for x in SUGERIR):
                 deles = next(l for l in links if any(x in l for x in SUGERIR))
@@ -713,11 +739,14 @@ def postar(tg, db, grupo_id, max_posts, horas, agora=None, pausa=3, intervalo=0)
     pendentes = db.execute(
         "SELECT id,titulo,preco,cupom,link,foto FROM (SELECT *, ROW_NUMBER() OVER ("
         " PARTITION BY CASE WHEN link LIKE 'https://%shope%' THEN 1 WHEN link LIKE '%amazon.%' OR link LIKE '%amzn.%' THEN 2 END"
-        # suas ofertas primeiro (na ordem em que mandou), depois as dos canais, mais novas antes
-        " ORDER BY fonte IS NOT NULL, CASE WHEN fonte IS NULL THEN id ELSE -id END) AS vez"
+        # suas ofertas primeiro (na ordem em que mandou); depois as dos canais: as das últimas horas antes
+        # (preço velho engana), entre elas as mais vendidas (só a Shopee informa), e por fim as mais novas
+        " ORDER BY fonte IS NOT NULL, CASE WHEN fonte IS NULL THEN id END, criado < ?,"
+        " CAST(COALESCE(vendas, 0) AS INTEGER) DESC, id DESC) AS vez"
         " FROM ofertas WHERE postado IS NULL AND esgotado IS NULL AND (expira IS NULL OR expira >= ?))"
         " WHERE vez <= ? ORDER BY fonte IS NOT NULL, CASE WHEN fonte IS NULL THEN id ELSE -id END",
-        (agora.date().isoformat(), max_posts)).fetchall()
+        ((agora - timedelta(hours=HORAS_FRESCA)).isoformat(timespec="seconds"),
+         agora.date().isoformat(), max_posts)).fetchall()
     for i, (oid, titulo, preco, cupom, link, foto) in enumerate(pendentes):
         if i:
             time.sleep(pausa)  # respeita o limite do Telegram
