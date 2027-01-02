@@ -39,6 +39,8 @@ class Testes(unittest.TestCase):
         self.db = bot.abrir_db(os.path.join(self.dir.name, "t.db"))
         original, bot.foto_envio = bot.foto_envio, lambda f: f  # testes sem internet
         self.addCleanup(setattr, bot, "foto_envio", original)
+        canais, bot.FONTES_AMAZON = bot.FONTES_AMAZON, ()  # cada teste usa só os canais dele
+        self.addCleanup(setattr, bot, "FONTES_AMAZON", canais)
 
     def tearDown(self):
         self.db.close()
@@ -294,8 +296,8 @@ class Testes(unittest.TestCase):
         self.assertIn("✅ Na fila: Lava Louças | R$ 1.655,08 | cupom LAVA50", tg2.enviadas[1][1])
         self.assertIn("✅ Na fila: Kit Samsung", tg2.enviadas[2][1])  # sugestão que o bot nem conhecia
         self.db.execute("DELETE FROM ofertas WHERE titulo='Kit Samsung'")
-        bot.postar(tg2, self.db, -100, 1, range(24), agora, pausa=0)
-        minha, mouse = [t for _, t in tg2.enviadas[-2:]]  # uma de cada loja, a sua antes
+        bot.postar(tg2, self.db, -100, 4, range(24), agora, pausa=0)
+        minha, mouse = [t for _, t in tg2.enviadas[-2:]]  # uma de cada loja
         self.assertIn("s.shopee.com.br/MEU", minha)
         self.assertIn("[foto fotoG]", minha)  # foto da própria sugestão
         self.assertIn("LAVA50", minha)
@@ -334,7 +336,8 @@ class Testes(unittest.TestCase):
         agora = datetime(2026, 12, 30, 12, 0, tzinfo=bot.FUSO)
         posts = [(i, agora, f"Fone {c}\nR$ 50", [f"https://s.shopee.com.br/{c}"], None)
                  for i, c in enumerate("abcm", 1)]
-        respostas = [b'{"data":{"generateShortLink":{"shortLink":"https://s.shopee.com.br/MEU"}}}',
+        respostas = [b'{"errors":[{"message":"error [10000]: System Error"}]}',  # falha ao acaso: tenta de novo
+                     b'{"data":{"generateShortLink":{"shortLink":"https://s.shopee.com.br/MEU"}}}',
                      b'{"errors":[{"message":"error [10020]: Invalid Signature"}],"data":null}']
         with mock.patch.dict(os.environ, SHOPEE_APP_ID="123", SHOPEE_SECRET="abc"), \
                 mock.patch("urllib.request.urlopen", urlopen), mock.patch("time.time", lambda: 1000), \
@@ -342,7 +345,7 @@ class Testes(unittest.TestCase):
                 mock.patch.object(bot, "baixar", lambda u: (paginas[u], "")):
             self.assertEqual(bot.buscar_fontes(FalsoTelegram(), self.db, -100, agora), 1)
         self.assertEqual([r[0] for r in self.db.execute("SELECT link FROM ofertas")], ["https://s.shopee.com.br/MEU"])
-        self.assertEqual(len(pedidos), 2)  # "b" é o mesmo produto de "a": nem chama a API de novo
+        self.assertEqual(len(pedidos), 3)  # "b" é o mesmo produto de "a": nem chama a API de novo
         corpo = pedidos[0].data.decode()
         self.assertIn("https://shopee.com.br/product/11/22", corpo)
         self.assertNotIn("an_outro", corpo)
@@ -379,9 +382,9 @@ class Testes(unittest.TestCase):
             self.assertEqual(bot.buscar_fontes(FalsoTelegram(), self.db, -100, agora), 2)
         self.db.execute("INSERT INTO ofertas(link,titulo,fonte) VALUES('https://s.shopee.com.br/1','Fone','X')")
         tg = FalsoTelegram()
-        bot.postar(tg, self.db, -100, 1, range(24), agora, pausa=0)
-        self.assertEqual(len(tg.enviadas), 2)  # o cupom não tira a vez do produto da Shopee
-        bot.postar(tg, self.db, -100, 1, range(24), agora, pausa=0)
+        bot.postar(tg, self.db, -100, 4, range(24), agora, pausa=0)
+        self.assertEqual(len(tg.enviadas), 3)
+        self.assertIn("Fone", tg.enviadas[0][1])  # o cupom não tira a vez do produto da Shopee
         enviados = [t for _, t in tg.enviadas]
         self.assertIn("🚨 <b>CUPOM SHOPEE</b>\n\n🎟️ R$ 5 OFF em R$ 25: <code>4FFD3Z3MBR0</code>\n"
                       "👉 https://s.shopee.com.br/CARTEIRA", enviados)
@@ -422,20 +425,65 @@ class Testes(unittest.TestCase):
             bot.postar(tg, self.db, -100, 1, range(24), agora, pausa=0)
         self.assertEqual([re.search(r"Produto (\d)", t)[1] for _, t in tg.enviadas], ["2", "3", "1", "5", "6"])
 
-    def test_cada_leva_sai_uma_de_cada_loja(self):
-        for link in ("https://s.shopee.com.br/1", "https://s.shopee.com.br/2", "https://s.shopee.com.br/3",
-                     "https://www.amazon.com.br/dp/1", "https://www.amazon.com.br/dp/2"):
+    def test_canais_so_da_amazon(self):
+        agora = datetime(2026, 12, 30, 12, 0, tzinfo=bot.FUSO)
+        az = "https://www.amazon.com.br/dp/B00000000"
+        textos = [
+            ("PREÇÃO! 🔥\n\nCreatina Max 300g\n\n🔥 Por: R$ 41,00 via Pix\n🔥 Por: R$ 45 parcelado", az + "1"),
+            ("💥 Mouse Sem Fio HP 150\n\n❌ De: R$99,00\n✅ Por: R$53,90", az + "2"),
+            ("💥 Pepinos em Conserva 440g\n\n✅ Por: R$17,00", az + "3"),                        # fora do tema
+            ("CORRE\n\nWhey 1kg\n\nDe R$ 219 por R$ 127\nSelecione: Programe e Poupe", az + "4"),  # só com assinatura
+            ("💥 Mouse Gamer\n\n✅ Por: R$50,00", "https://s.shopee.com.br/1"),                  # só Amazon
+            ("💥 Teclado\n\n✅ Por: R$50,00", "https://meli.la/1"),                              # nem sugestão
+        ]
+        posts = [(i, agora, t, [l], None) for i, (t, l) in enumerate(textos, 1)]
+        with mock.patch.object(bot, "FONTES", ()), mock.patch.object(bot, "FONTES_AMAZON", ("A",)), \
+                mock.patch.object(bot, "ler_canal", lambda c: posts):
+            self.assertEqual(bot.buscar_fontes(FalsoTelegram(), self.db, -100, agora), 2)
+        self.assertEqual(self.db.execute("SELECT titulo,preco,vendas FROM ofertas").fetchall(),
+                         [("Creatina Max 300g", "R$ 41,00", "0"), ("Mouse Sem Fio HP 150", "R$ 53,90", "1")])
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM sugestoes").fetchone()[0], 0)
+
+    def test_mais_vendidos_completam_a_fila(self):
+        agora = datetime(2026, 12, 30, 12, 0, tzinfo=bot.FUSO)
+        ids = iter(range(1, 1000))
+
+        def no(vendas, **extra):
+            i = next(ids)
+            return {"shopId": 9, "itemId": i, "productName": f"Item {vendas}", "sales": vendas, "priceMin": "50",
+                    "priceMax": "50", "priceDiscountRate": 30, "ratingStar": "4.9", "shopType": [1],
+                    "imageUrl": "https://foto", "offerLink": f"https://s.shopee.com.br/T{i}", **extra}
+
+        nodes = [no(200), no(900, priceMax="80"), no(9999, shopType=[2]), no(9998, ratingStar="4.1"),
+                 no(9997, priceDiscountRate=0), no(5), no(300)]
+        with mock.patch.object(bot, "shopee_api", lambda c: {"productOfferV2": {"nodes": nodes}}):
+            self.assertEqual(bot.mais_vendidos(self.db, agora), 3)  # os ruins ficam de fora, e nenhum repete
+            self.assertEqual(bot.mais_vendidos(self.db, agora), 0)
+        with mock.patch.object(bot, "shopee_api", lambda c: None):  # API fora do ar
+            self.assertEqual(bot.mais_vendidos(self.db, agora), 0)
+        self.assertEqual(self.db.execute("SELECT titulo,preco FROM ofertas ORDER BY id").fetchall(),
+                         [("Item 900", "a partir de R$ 50,00"), ("Item 300", "R$ 50,00"), ("Item 200", "R$ 50,00")])
+        # promo dos canais passa na frente, mesmo vendendo menos
+        self.db.execute("INSERT INTO ofertas(link,titulo,fonte,criado,vendas) VALUES"
+                        "('https://s.shopee.com.br/P','Promo','X','2026-12-30T11:50:00-03:00',3)")
+        tg = FalsoTelegram()
+        bot.postar(tg, self.db, -100, 1, range(24), agora, pausa=0)
+        self.assertIn("Promo", tg.enviadas[0][1])
+
+    def test_leva_de_4_reveza_as_lojas(self):
+        for link in ["https://s.shopee.com.br/%d" % i for i in range(1, 8)] + [
+                "https://www.amazon.com.br/dp/%d" % i for i in range(1, 4)]:
             self.db.execute("INSERT INTO ofertas(link,titulo,fonte) VALUES(?,'x','X')", (link,))
         self.db.execute("INSERT INTO ofertas(link,titulo) VALUES('https://meli.la/1','x')")  # você aprovou
         self.db.execute("INSERT INTO sugestoes(origem,titulo,link,criado) VALUES('X/1','x','https://shope.ee/1','2026-12-30')")
         agora, levas = datetime(2026, 12, 30, 12, tzinfo=bot.FUSO), []
         for _ in range(4):
             tg = FalsoTelegram()
-            bot.postar(tg, self.db, -100, 1, range(24), agora, pausa=0)
-            levas.append([t.split("https://")[1] for _, t in tg.enviadas])
-        self.assertEqual(levas, [["meli.la/1", "www.amazon.com.br/dp/2", "s.shopee.com.br/3"],
-                                 ["www.amazon.com.br/dp/1", "s.shopee.com.br/2"],
-                                 ["s.shopee.com.br/1"], []])  # acabou a Amazon: a Shopee sai sozinha
+            bot.postar(tg, self.db, -100, 4, range(24), agora, pausa=0)
+            levas.append([t.split("https://")[1][:9] + t[-1] for _, t in tg.enviadas])
+        self.assertEqual(levas, [["s.shopee.7", "www.amazo3", "meli.la/11", "s.shopee.6"],
+                                 ["s.shopee.5", "www.amazo2", "s.shopee.4", "www.amazo1"],
+                                 ["s.shopee.3", "s.shopee.2", "s.shopee.1"], []])  # acabou a Amazon: a Shopee completa
         # sugestão da Shopee que já estava guardada no banco também não vai pro privado
         self.assertEqual(bot.enviar_sugestoes(FalsoTelegram(), self.db, 111, agora), 0)
 

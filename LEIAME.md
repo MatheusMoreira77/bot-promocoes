@@ -74,15 +74,18 @@ Comandos: `/fila` (quantas faltam sair), `/catalogo` (produtos do `/add` e a sit
 - **Amazon:** troca o link pelo seu código (`AMAZON_TAG`) e põe na fila sozinho.
 - **Shopee:** com a API de afiliados (`SHOPEE_APP_ID` e `SHOPEE_SECRET` no `.env` e nos Secrets do GitHub),
   troca pelo seu link e põe na fila sozinho. Entre as ofertas das últimas 3h, saem antes as mais vendidas na Shopee. Sem a API, ou se ela falhar, a oferta é ignorada.
+- **Canais só da Amazon (`FONTES_AMAZON`):** entram só tecnologia, eletro, treino e autocuidado (listas `TECH_RE` e `VIDA_RE`).
+  Preço que só vale com assinatura ou levando várias unidades é ignorado.
+- **Mais vendidos da Shopee:** quando os canais não bastam, o bot busca campeões de venda em lojas oficiais (`BUSCAS_TECH` e `BUSCAS_VIDA`).
 - **Cupons da Shopee:** aviso de cupom nos canais vira post com o código, as regras e o seu link.
-- **Mercado Livre:** de hora em hora (7h às 21h) o bot te manda até 10 sugestões
+- **Mercado Livre:** de hora em hora (6h às 21h) o bot te manda até 10 sugestões
   no privado (com cupom antes). Toque em **Responder** na sugestão e cole o SEU link: entra na fila.
   Se o preço na loja for outro, responda com link e preço (`https://meli.la/xxx 540`).
 - **Esgotado:** se o canal de origem marcar o post como esgotado, ou avisar que o cupom acabou,
   o bot edita o seu post com 🚫 ESGOTADO e tira da fila o que ainda não saiu.
 
-A cada 10 min, das 8h às 22h59, saem juntas 1 oferta da Shopee e 1 da Amazon (mais 1 do Mercado Livre
-ou de cupons, se você tiver mandado). Se uma loja não tiver oferta na fila, saem só as outras.
+A cada 10 min, das 7h às 22h59, saem 4 promos, revezando Shopee e Amazon (o Mercado Livre e os cupons
+entram no rodízio). Se faltar oferta de uma loja, as outras completam.
 As ofertas que você manda (e as sugestões que você aceita) saem antes das automáticas.
 
 ## Limitações para saber

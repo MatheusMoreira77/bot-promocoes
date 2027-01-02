@@ -10,6 +10,7 @@ import hashlib
 import html
 import json
 import os
+import random
 import re
 import sqlite3
 import sys
@@ -34,7 +35,32 @@ HOSTS_OK = (
 
 # Canais públicos de onde o bot pega ofertas sozinho, trocando o link pelo nosso
 FONTES = ("Fraguas84Oficial", "PoisonPromos", "HardTecPromocoes")
+# Canais de onde só pegamos ofertas da Amazon, e só dos assuntos do canal (TECH_RE e VIDA_RE)
+FONTES_AMAZON = ("ofertasdodia", "promotop", "xetdaspromocoes")
 AMAZON_TAG = "m77tech-20"
+# foco do canal: tecnologia, games e eletro
+TECH_RE = re.compile(
+    r"\b(?:monitor|mouse|mousepad|teclado|headset|headphone|fones?|earbuds|notebook|laptop|chromebook|pc|ssd|hd|nvme|pen ?drive"
+    r"|cart[ãa]o de mem[óo]ria|mem[óo]ria ram|processador|ryzen|placa|geforce|rtx|radeon|water ?cooler|air cooler|gabinete|webcam"
+    r"|microfone|impressora|roteador|wi-?fi|hub|usb|cabo|carregador|power ?bank|celular|smartphone|iphone|galaxy|xiaomi|redmi"
+    r"|poco|motorola|moto g\d*|tablet|ipad|kindle|echo|alexa|smart\w*|tv|soundbar|caixa de som|bluetooth|projetor|c[âa]mera|drone"
+    r"|gamer|ps[45]|playstation|xbox|nintendo|switch|controle|console|robô|aspirador|air ?fryer|fritadeira|micro-?ondas"
+    r"|ventilador|ar.condicionado|cafeteira|liquidificador|forno|geladeira|lavadora|parafusadeira|furadeira)\b", re.I)
+# também entra, mas sem ser o foco: treino e autocuidado
+VIDA_RE = re.compile(
+    r"\b(?:creatina|whey|prote[íi]na|yopro|pr[ée].treino|halter(?:es)?|treino|academia|fitness|muscula[çc][ãa]o|corrida|bicicleta"
+    r"|esteira|yoga|chuteira|t[êe]nis|garrafa|squeeze|stanley|barbeador|aparador|depilador|secador|protetor solar|hidratante"
+    r"|s[ée]rum|perfume|eau de \w+|desodorante|shampoo|condicionador|sabonete|skincare|escova)\b", re.I)
+# preço que só vale com condição (assinatura, levar várias...), ou que o próprio canal diz que está caro
+CONDICAO_RE = re.compile(r"recorr[êe]ncia|programe e poupe|compra m[íi]nima|\badicione \d|R\$\s*[\d.,]+\s*cada"
+                         r"|acima do pre[çc]o comum", re.I)
+# mais vendidos da Shopee: o que buscar (3 de tecnologia para 1 de treino/autocuidado)
+MAIS_VENDIDOS = "mais vendidos"
+BUSCAS_TECH = ("monitor gamer", "teclado mecanico", "headset gamer", "jbl", "soundcore", "ugreen", "samsung galaxy",
+               "motorola", "smart tv", "ssd", "placa mae", "cadeira gamer", "mouse gamer", "roteador tp-link", "havit",
+               "fone bluetooth", "power bank", "smartwatch", "mondial", "controle gamer")
+BUSCAS_VIDA = ("creatina", "whey protein", "garrafa termica", "tenis corrida", "protetor solar facial",
+               "barbeador eletrico", "hidratante facial", "corda de pular", "mochila academia")
 # ML não dá pra trocar sozinho: vira sugestão no seu privado (você responde com o seu link)
 SUGERIR = ("meli.la", "mercadolivre")
 MAX_SUGESTOES = 10  # por hora
@@ -350,21 +376,25 @@ def shopee_api(consulta):
     if not app or not segredo:
         return None
     corpo = json.dumps({"query": consulta})
-    hora = int(time.time())
-    assinatura = hashlib.sha256(f"{app}{hora}{corpo}{segredo}".encode()).hexdigest()
-    req = urllib.request.Request(SHOPEE_API, data=corpo.encode(), headers={
-        "Content-Type": "application/json",
-        "Authorization": f"SHA256 Credential={app}, Timestamp={hora}, Signature={assinatura}"})
-    try:
-        with urllib.request.urlopen(req, timeout=15) as r:
-            resposta = json.load(r)
-        if resposta.get("errors"):
-            print(f"Shopee recusou: {resposta['errors'][0].get('message')}")
+    for _ in range(5):
+        hora = int(time.time())
+        assinatura = hashlib.sha256(f"{app}{hora}{corpo}{segredo}".encode()).hexdigest()
+        req = urllib.request.Request(SHOPEE_API, data=corpo.encode(), headers={
+            "Content-Type": "application/json",
+            "Authorization": f"SHA256 Credential={app}, Timestamp={hora}, Signature={assinatura}"})
+        try:
+            with urllib.request.urlopen(req, timeout=15) as r:
+                resposta = json.load(r)
+            if not resposta.get("errors"):
+                return resposta["data"]
+            erro = resposta["errors"][0].get("message") or ""
+        except (OSError, ValueError, KeyError, TypeError) as e:
+            print(f"Shopee não respondeu direito: {type(e).__name__}")
             return None
-        return resposta["data"]
-    except (OSError, ValueError, KeyError, TypeError) as e:
-        print(f"Shopee não respondeu direito: {type(e).__name__}")
-        return None
+        if "[10000]" not in erro:  # 10000 = falha ao acaso do lado deles: tentar de novo resolve
+            break
+    print(f"Shopee recusou: {erro}")
+    return None
 
 
 def vendas_shopee(db, link):
@@ -491,13 +521,52 @@ def cupom_shopee(db, texto, canal, origem, agora):
          agora.isoformat(timespec="seconds"), hoje, canal, origem)).rowcount
 
 
+def mais_vendidos(db, agora=None):
+    """Completa a fila da Shopee com campeões de venda de lojas oficiais, para quando os canais não bastam."""
+    agora = agora or datetime.now(FUSO)
+    hoje, novas = agora.date().isoformat(), 0
+    if db.execute("SELECT COUNT(*) FROM ofertas WHERE fonte=? AND postado IS NULL AND expira=?",
+                  (MAIS_VENDIDOS, hoje)).fetchone()[0] >= 4:
+        return 0
+    buscas = random.sample(BUSCAS_TECH, 3) + random.sample(BUSCAS_VIDA, 1)
+    random.shuffle(buscas)
+    for busca in buscas:
+        dados = shopee_api('{productOfferV2(keyword:"%s",sortType:2,limit:50){nodes{shopId itemId productName sales'
+                           ' priceMin priceMax priceDiscountRate ratingStar shopType imageUrl offerLink}}}' % busca)
+        achados = [n for n in ((dados or {}).get("productOfferV2") or {}).get("nodes") or []
+                   if 1 in (n["shopType"] or []) and n["sales"] >= 50  # 1 = loja oficial
+                   and float(n["ratingStar"] or 0) >= 4.7 and n["priceDiscountRate"] >= 10 and n["offerLink"]]
+        for n in sorted(achados, key=lambda n: -n["sales"]):
+            produto = f"https://shopee.com.br/product/{n['shopId']}/{n['itemId']}"
+            link, preco = _meta(db, produto) or n["offerLink"], reais(float(n["priceMin"]))
+            if n["priceMax"] != n["priceMin"]:
+                preco = "a partir de " + preco
+            cur = db.execute(
+                "INSERT OR IGNORE INTO ofertas(link,titulo,preco,cupom,criado,foto,expira,fonte) VALUES(?,?,?,'',?,?,?,?)",
+                (link, textwrap.shorten(n["productName"], MAX_TITULO, placeholder="…"), preco,
+                 agora.isoformat(timespec="seconds"), n["imageUrl"], hoje, MAIS_VENDIDOS))
+            if cur.rowcount:  # um por busca, para variar; o que já saiu não repete
+                db.execute("INSERT OR REPLACE INTO meta(chave,valor) VALUES(?,?)", (produto, link))
+                novas += 1
+                break
+    db.commit()
+    print(f"Mais vendidos da Shopee: {novas} na fila")
+    return novas
+
+
+def titulo_produto(texto):
+    """Nome do produto nos canais que abrem com uma frase de efeito: a última linha antes do preço."""
+    antes = [l.strip() for l in texto[:texto.find("R$")].splitlines()[:-1] if l.strip()]
+    return antes[-1] if antes else ""
+
+
 def buscar_fontes(tg, db, grupo_id, agora=None):
     """Lê os canais FONTES: Amazon e Shopee (com a API) vão pra fila com o nosso link, ML vira sugestão,
     e post marcado como esgotado (ou cupom que acabou) é marcado no nosso canal também."""
     agora = agora or datetime.now(FUSO)
     limite = (agora - timedelta(days=DIAS_SEM_REPETIR)).isoformat(timespec="seconds")
     novas = 0
-    for canal in FONTES:
+    for canal in FONTES + FONTES_AMAZON:
         ultimo = int(_meta(db, "ult_" + canal, 0))
         posts = ler_canal(canal)
         for pid, quando, texto, links, foto in posts:
@@ -507,7 +576,13 @@ def buscar_fontes(tg, db, grupo_id, agora=None):
                 continue
             if pid <= ultimo or agora - quando > timedelta(hours=HORAS_FRESCA):
                 continue
-            titulo = re.sub(r"^\W+", "", next((l for l in texto.splitlines() if l.strip()), ""))
+            titulo = next((l for l in texto.splitlines() if l.strip()), "")
+            if canal in FONTES_AMAZON:
+                titulo = titulo_produto(texto)
+                links = [l for l in links if re.search("amazon|amzn", urllib.parse.urlparse(l).hostname or "")]
+                if not links or CONDICAO_RE.search(texto) or not (TECH_RE.search(titulo) or VIDA_RE.search(titulo)):
+                    continue
+            titulo = re.sub(r"^\W+", "", titulo)
             titulo = textwrap.shorten(titulo, MAX_TITULO, placeholder="…")  # sem cortar palavra
             if AVISO_CUPOM_RE.match(titulo):
                 novas += cupom_shopee(db, texto, canal, origem, agora)
@@ -522,6 +597,8 @@ def buscar_fontes(tg, db, grupo_id, agora=None):
                 if na_loja and valor(preco[1]) < na_loja * PRECO_SUSPEITO:
                     print(f"Preço lido errado, ignorado: {origem}")
                     continue
+                if "amazon" in link:  # a Amazon não informa vendas: só põe tecnologia na frente
+                    vendas = 1 if TECH_RE.search(titulo) else 0
                 # mesmo produto em vários canais = mesmo link: entra uma vez só
                 cur = db.execute(
                     "INSERT INTO ofertas(link,titulo,preco,cupom,criado,foto,expira,fonte,origem,vendas)"
@@ -725,8 +802,8 @@ def processar_mensagens(tg, db, dono_id):
 
 
 def postar(tg, db, grupo_id, max_posts, horas, agora=None, pausa=3, intervalo=0):
-    """Posta até max_posts ofertas de CADA loja (Shopee, Amazon e o resto: ML e cupons),
-    só nas horas escolhidas e com intervalo mínimo entre as levas (minutos)."""
+    """Posta até max_posts ofertas, revezando Shopee, Amazon e o resto (ML e cupons); se falta uma loja, as outras completam.
+    Só nas horas escolhidas e com intervalo mínimo entre as levas (minutos)."""
     agora = agora or datetime.now(FUSO)
     if agora.hour not in horas:
         print(f"Fora do horário de postagem ({agora.hour}h).")
@@ -737,15 +814,15 @@ def postar(tg, db, grupo_id, max_posts, horas, agora=None, pausa=3, intervalo=0)
         return 0
     # cupom do dia: oferta com "expira" de ontem não é mais postada
     pendentes = db.execute(
-        "SELECT id,titulo,preco,cupom,link,foto FROM (SELECT *, ROW_NUMBER() OVER ("
-        " PARTITION BY CASE WHEN link LIKE 'https://%shope%' THEN 1 WHEN link LIKE '%amazon.%' OR link LIKE '%amzn.%' THEN 2 END"
+        "SELECT id,titulo,preco,cupom,link,foto FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY loja"
         # suas ofertas primeiro (na ordem em que mandou); depois as dos canais: as das últimas horas antes
         # (preço velho engana), entre elas as mais vendidas (só a Shopee informa), e por fim as mais novas
-        " ORDER BY fonte IS NOT NULL, CASE WHEN fonte IS NULL THEN id END, criado < ?,"
-        " CAST(COALESCE(vendas, 0) AS INTEGER) DESC, id DESC) AS vez"
-        " FROM ofertas WHERE postado IS NULL AND esgotado IS NULL AND (expira IS NULL OR expira >= ?))"
-        " WHERE vez <= ? ORDER BY fonte IS NOT NULL, CASE WHEN fonte IS NULL THEN id ELSE -id END",
-        ((agora - timedelta(hours=HORAS_FRESCA)).isoformat(timespec="seconds"),
+        " ORDER BY fonte IS NOT NULL, CASE WHEN fonte IS NULL THEN id END, criado < ?, fonte=?,"
+        " CAST(COALESCE(vendas, 0) AS INTEGER) DESC, id DESC) AS vez FROM (SELECT *,"
+        " CASE WHEN link LIKE 'https://%shope%' THEN 1 WHEN link LIKE '%amazon.%' OR link LIKE '%amzn.%' THEN 2 ELSE 3 END"
+        " AS loja FROM ofertas WHERE postado IS NULL AND esgotado IS NULL AND (expira IS NULL OR expira >= ?)))"
+        " ORDER BY vez, loja LIMIT ?",
+        ((agora - timedelta(hours=HORAS_FRESCA)).isoformat(timespec="seconds"), MAIS_VENDIDOS,
          agora.date().isoformat(), max_posts)).fetchall()
     for i, (oid, titulo, preco, cupom, link, foto) in enumerate(pendentes):
         if i:
@@ -795,11 +872,11 @@ def main():
         grupo = int(os.environ["GRUPO_ID"])
     except (KeyError, ValueError):
         sys.exit("Faltam DONO_ID e GRUPO_ID (rode: python bot.py --descobrir).")
-    max_posts = int(os.environ.get("MAX_POR_RODADA", 1))
-    # 1 leva (1 post de cada loja) a cada 10 min, mesmo com rodadas de 2 em 2 min;
+    max_posts = int(os.environ.get("MAX_POR_RODADA", 4))
+    # 1 leva (4 posts) a cada 10 min, mesmo com rodadas de 2 em 2 min;
     # 9 dá folga porque a rodada varia alguns segundos
     intervalo = int(os.environ.get("INTERVALO_MIN", 9))
-    horas = {int(h) for h in os.environ.get("HORARIOS", "8,9,10,11,12,13,14,15,16,17,18,19,20,21,22").split(",")}
+    horas = {int(h) for h in os.environ.get("HORARIOS", "7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22").split(",")}
     db = abrir_db()
     processar_mensagens(tg, db, dono)
     buscar_fontes(tg, db, grupo)
@@ -810,6 +887,8 @@ def main():
         enviar_sugestoes(tg, db, dono, agora)
         db.execute("INSERT OR REPLACE INTO meta(chave,valor) VALUES(?,'1')", (leva,))
         db.commit()
+    if agora.hour in horas:
+        mais_vendidos(db, agora)
     postar(tg, db, grupo, max_posts, horas, intervalo=intervalo)
 
 
